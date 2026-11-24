@@ -1,4 +1,4 @@
-'use client';
+﻿'use client';
 
 import { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
@@ -21,14 +21,14 @@ function FormatMessage({ content }: { content: string }) {
         // Bold text: **text**
         const formattedLine = line.replace(/\*\*(.*?)\*\*/g, '<strong class="text-white font-bold">$1</strong>');
         // Bullet points
-        const isBullet = line.trim().startsWith('•') || line.trim().startsWith('-') || line.trim().startsWith('*');
-        const isEmojiBullet = /^[⚡💪🔥🎯🏆👑💎🌟📊✅❌]/.test(line.trim());
+        const isBullet = line.trim().startsWith('â€¢') || line.trim().startsWith('-') || line.trim().startsWith('*');
+        const isEmojiBullet = /^[âš¡ðŸ’ªðŸ”¥ðŸŽ¯ðŸ†ðŸ‘‘ðŸ’ŽðŸŒŸðŸ“Šâœ…âŒ]/.test(line.trim());
 
         if (isBullet) {
           return (
             <p key={i} className="text-sm pl-2 flex items-start gap-2">
-              <span className="text-rose-400 mt-0.5 flex-shrink-0">•</span>
-              <span dangerouslySetInnerHTML={{ __html: formattedLine.replace(/^[•\-*]\s*/, '') }} />
+              <span className="text-rose-400 mt-0.5 flex-shrink-0">â€¢</span>
+              <span dangerouslySetInnerHTML={{ __html: formattedLine.replace(/^[â€¢\-*]\s*/, '') }} />
             </p>
           );
         }
@@ -116,7 +116,8 @@ export default function CoachPage() {
         .gte('logged_at', today + 'T00:00:00')
         .lte('logged_at', today + 'T23:59:59');
 
-      const res = await fetch('/api/ai/coach', {
+      const COACH_API = process.env.NEXT_PUBLIC_PYTHON_COACH_URL || '/api/ai/coach';
+      const res = await fetch(COACH_API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -194,7 +195,7 @@ export default function CoachPage() {
             <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-rose-500/20 to-orange-500/20 flex items-center justify-center mb-4">
               <Zap className="w-10 h-10 text-rose-400" />
             </div>
-            <h3 className="text-white font-bold text-xl mb-2">💪 Ready to Crush It?</h3>
+            <h3 className="text-white font-bold text-xl mb-2">ðŸ’ª Ready to Crush It?</h3>
             <p className="text-gray-500 text-sm max-w-md mb-6">
               I know your BMI, your goal, and what you ate today. Ask me anything and I&apos;ll give you 
               <span className="text-rose-400 font-semibold"> straight-up, no-BS advice</span> with exact numbers.
@@ -263,3 +264,4 @@ export default function CoachPage() {
     </div>
   );
 }
+
