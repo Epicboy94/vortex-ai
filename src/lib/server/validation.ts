@@ -43,18 +43,9 @@ export class RequestValidationError extends Error {
 }
 
 export function validationErrorResponse(err: RequestValidationError) {
-  return NextResponse.json(
-    {
-      error: err.message,
-      details: err.details,
-    },
-    { status: 422 }
-  );
+  return NextResponse.json({ error: err.message, details: err.details }, { status: 422 });
 }
 
-/**
- * Reads and parses JSON body with a hard byte cap to prevent payload flooding.
- */
 export async function parseJsonBody(
   request: Request,
   maxBytes: number = 32_768
@@ -81,10 +72,6 @@ export async function parseJsonBody(
   return parsed as Record<string, unknown>;
 }
 
-/**
- * Strips ASCII control chars and normalizes whitespace before passing user text
- * into LLM prompts or returning sanitized LLM strings.
- */
 export function cleanText(value: unknown, maxLen: number): string {
   if (typeof value !== 'string') return '';
   return value
@@ -94,30 +81,18 @@ export function cleanText(value: unknown, maxLen: number): string {
     .slice(0, maxLen);
 }
 
-function clampNumber(
-  value: unknown,
-  min: number,
-  max: number,
-  fallback: number
-): number {
+function clampInt(value: unknown, min: number, max: number, fallback: number): number {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   return Math.min(max, Math.max(min, Math.round(n)));
 }
 
-function clampFloat(
-  value: unknown,
-  min: number,
-  max: number,
-  fallback: number
-): number {
+function clampFloat(value: unknown, min: number, max: number, fallback: number): number {
   const n = Number(value);
   if (!Number.isFinite(n)) return fallback;
   const clamped = Math.min(max, Math.max(min, n));
   return Math.round(clamped * 10) / 10;
 }
-
-// Route input validators
 
 export function validateFoodPayload(body: Record<string, unknown>): { food: string } {
   const food = cleanText(body.food, 500);
@@ -143,26 +118,24 @@ export interface ValidatedProfileContext {
 export function sanitizeProfileContext(raw: unknown): ValidatedProfileContext {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
   const p = raw as Record<string, unknown>;
-  const gender = p.gender === 'male' || p.gender === 'female' ? p.gender : undefined;
-  const activity = cleanText(p.activity_level, 24) || undefined;
-  const goal = cleanText(p.fitness_goal, 24) || undefined;
 
   return {
     bmi: p.bmi !== undefined ? clampFloat(p.bmi, 10, 80, 22) : undefined,
     weight: p.weight !== undefined ? clampFloat(p.weight, 25, 350, 70) : undefined,
-    height: p.height !== undefined ? clampNumber(p.height, 90, 260, 170) : undefined,
-    age: p.age !== undefined ? clampNumber(p.age, 13, 110, 25) : undefined,
-    gender,
-    activity_level: activity,
-    tdee: p.tdee !== undefined ? clampNumber(p.tdee, 1000, 6000, 2000) : undefined,
-    fitness_goal: goal,
+    height: p.height !== undefined ? clampInt(p.height, 90, 260, 170) : undefined,
+    age: p.age !== undefined ? clampInt(p.age, 13, 110, 25) : undefined,
+    gender: p.gender === 'male' || p.gender === 'female' ? p.gender : undefined,
+    activity_level: cleanText(p.activity_level, 24) || undefined,
+    tdee: p.tdee !== undefined ? clampInt(p.tdee, 1000, 6000, 2000) : undefined,
+    fitness_goal: cleanText(p.fitness_goal, 24) || undefined,
   };
 }
 
 export function validateExercisesPayload(body: Record<string, unknown>) {
-  const targetBurn = clampNumber(body.targetBurn, 50, 2500, 400);
-  const profile = sanitizeProfileContext(body.profile);
-  return { targetBurn, profile };
+  return {
+    targetBurn: clampInt(body.targetBurn, 50, 2500, 400),
+    profile: sanitizeProfileContext(body.profile),
+  };
 }
 
 export function validateMealPlanPayload(body: Record<string, unknown>) {
@@ -175,21 +148,17 @@ export function validateMealPlanPayload(body: Record<string, unknown>) {
 
   const dietType = body.dietType === 'nonveg' ? 'nonveg' : 'veg';
 
-  const rawMeats = Array.isArray(body.meats) ? body.meats : [];
-  const meats = rawMeats
+  const meats = (Array.isArray(body.meats) ? body.meats : [])
     .map((m) => cleanText(m, 24).toLowerCase())
     .filter((m) => ALLOWED_MEATS.has(m))
     .slice(0, 8);
 
-  const rawAllergies = Array.isArray(body.allergies) ? body.allergies : [];
-  const allergies = rawAllergies
+  const allergies = (Array.isArray(body.allergies) ? body.allergies : [])
     .map((a) => cleanText(a, 40))
-    .filter((a) => a.length > 0)
+    .filter(Boolean)
     .slice(0, 12);
 
-  const profile = sanitizeProfileContext(body.profile);
-
-  return { cuisine, dietType, meats, allergies, profile };
+  return { cuisine, dietType, meats, allergies, profile: sanitizeProfileContext(body.profile) };
 }
 
 export function validateRecipePayload(body: Record<string, unknown>) {
@@ -199,6 +168,7 @@ export function validateRecipePayload(body: Record<string, unknown>) {
       dish: 'Must be between 2 and 140 characters',
     });
   }
+
   const rawCuisine = cleanText(body.cuisine, 32).toLowerCase();
   const cuisine = ALLOWED_CUISINES.has(rawCuisine) ? rawCuisine : 'international';
 
@@ -213,22 +183,18 @@ export function validateCoachPayload(body: Record<string, unknown>) {
     });
   }
 
-  const profile = sanitizeProfileContext(body.profile);
-
-  const rawFood = Array.isArray(body.todayFood) ? body.todayFood : [];
-  const todayFood = rawFood
+  const todayFood = (Array.isArray(body.todayFood) ? body.todayFood : [])
     .slice(0, 30)
     .map((entry) => {
       const item = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
       return {
         description: cleanText(item.description, 120) || 'Meal item',
-        calories: clampNumber(item.calories, 0, 5000, 0),
+        calories: clampInt(item.calories, 0, 5000, 0),
       };
     });
 
-  // Strict role allowlist prevents clients from injecting fake 'system' messages
-  const rawHistory = Array.isArray(body.history) ? body.history : [];
-  const history = rawHistory
+  // Only allow user/assistant roles so clients cannot inject system prompts
+  const history = (Array.isArray(body.history) ? body.history : [])
     .slice(-10)
     .filter((m): m is Record<string, unknown> => Boolean(m && typeof m === 'object'))
     .map((m) => ({
@@ -237,7 +203,12 @@ export function validateCoachPayload(body: Record<string, unknown>) {
     }))
     .filter((m) => m.content.length > 0);
 
-  return { message, profile, todayFood, history };
+  return {
+    message,
+    profile: sanitizeProfileContext(body.profile),
+    todayFood,
+    history,
+  };
 }
 
 export function validateEmailAddress(raw: unknown): string {
@@ -249,8 +220,6 @@ export function validateEmailAddress(raw: unknown): string {
   }
   return email;
 }
-
-// Defensive LLM output sanitizers
 
 export interface SanitizedFoodItem {
   name: string;
@@ -265,21 +234,21 @@ export interface SanitizedFoodItem {
 
 export function sanitizeNutritionOutput(raw: unknown, fallbackLabel: string) {
   const data = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const rawItems = Array.isArray(data.items) ? data.items : [data];
+  const list = Array.isArray(data.items) ? data.items : [data];
 
-  const items: SanitizedFoodItem[] = rawItems
+  const items: SanitizedFoodItem[] = list
     .slice(0, 20)
     .map((entry) => {
       const obj = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
       return {
         name: cleanText(obj.name, 120) || cleanText(fallbackLabel, 120) || 'Food item',
-        calories: clampNumber(obj.calories, 0, 5000, 0),
+        calories: clampInt(obj.calories, 0, 5000, 0),
         protein: clampFloat(obj.protein, 0, 400, 0),
         carbs: clampFloat(obj.carbs, 0, 500, 0),
         fat: clampFloat(obj.fat, 0, 300, 0),
         fiber: clampFloat(obj.fiber, 0, 150, 0),
         sugar: clampFloat(obj.sugar, 0, 300, 0),
-        sodium: clampNumber(obj.sodium, 0, 10000, 0),
+        sodium: clampInt(obj.sodium, 0, 10000, 0),
       };
     })
     .filter((item) => item.calories > 0 || item.protein > 0 || item.carbs > 0 || item.fat > 0);
@@ -318,18 +287,17 @@ export function sanitizeNutritionOutput(raw: unknown, fallbackLabel: string) {
 
 export function sanitizeExercisesOutput(raw: unknown) {
   const data = (raw && typeof raw === 'object' ? raw : {}) as Record<string, unknown>;
-  const rawList = Array.isArray(data.exercises) ? data.exercises : [];
+  const list = Array.isArray(data.exercises) ? data.exercises : [];
 
-  const exercises = rawList.slice(0, 12).map((entry) => {
+  const exercises = list.slice(0, 12).map((entry) => {
     const obj = (entry && typeof entry === 'object' ? entry : {}) as Record<string, unknown>;
-    const rawIntensity = cleanText(obj.intensity, 16);
-    const intensity = ALLOWED_INTENSITIES.has(rawIntensity) ? rawIntensity : 'Medium';
+    const intensity = cleanText(obj.intensity, 16);
     return {
       name: cleanText(obj.name, 80) || 'Bodyweight Circuit',
       duration: cleanText(obj.duration, 32) || '5 minutes',
-      calories_burn: clampNumber(obj.calories_burn, 5, 1000, 50),
+      calories_burn: clampInt(obj.calories_burn, 5, 1000, 50),
       instructions: cleanText(obj.instructions, 320) || 'Maintain controlled form and steady breathing.',
-      intensity,
+      intensity: ALLOWED_INTENSITIES.has(intensity) ? intensity : 'Medium',
     };
   });
 
@@ -345,7 +313,7 @@ function sanitizeMealSlot(raw: unknown, fallbackName: string) {
   return {
     name: cleanText(obj.name, 100) || fallbackName,
     description: cleanText(obj.description, 260) || 'Balanced, freshly prepared meal.',
-    calories: clampNumber(obj.calories, 50, 2500, 350),
+    calories: clampInt(obj.calories, 50, 2500, 350),
     ingredients,
   };
 }
@@ -394,8 +362,8 @@ export function sanitizeRecipeOutput(raw: unknown, fallbackDish: string) {
     name: cleanText(data.name, 120) || fallbackDish,
     prepTime: cleanText(data.prepTime, 32) || '10 minutes',
     cookTime: cleanText(data.cookTime, 32) || '20 minutes',
-    servings: clampNumber(data.servings, 1, 12, 1),
-    calories: clampNumber(data.calories, 50, 3000, 400),
+    servings: clampInt(data.servings, 1, 12, 1),
+    calories: clampInt(data.calories, 50, 3000, 400),
     ingredients,
     steps,
     tips: cleanText(data.tips, 280) || 'Prep your aromatics and spices ahead for even cooking.',

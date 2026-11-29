@@ -1,9 +1,6 @@
 import { groq } from '@/lib/groq';
 import { cleanText, ValidatedProfileContext } from './validation';
 
-/**
- * Extracts and parses the first JSON object from an LLM response string.
- */
 export function extractJsonObject(rawText: string): unknown {
   const match = rawText.match(/\{[\s\S]*\}/);
   if (!match) {
@@ -22,7 +19,7 @@ export async function runGroqJsonCompletion(options: {
     throw new Error('GROQ_API_KEY is not configured');
   }
 
-  const completion = await groq.chat.completions.create({
+  const res = await groq.chat.completions.create({
     model: 'llama-3.3-70b-versatile',
     messages: [
       { role: 'system', content: options.systemPrompt },
@@ -32,69 +29,51 @@ export async function runGroqJsonCompletion(options: {
     max_tokens: options.maxTokens ?? 1200,
   });
 
-  const content = completion.choices[0]?.message?.content || '{}';
-  return extractJsonObject(content);
+  return extractJsonObject(res.choices[0]?.message?.content || '{}');
 }
 
-/**
- * Validates PYTHON_COACH_URL against SSRF rules before forwarding server-side fetch:
- * - Only http/https schemes
- * - Blocks link-local / cloud metadata IPs (169.254.x.x, 10.x, 172.16-31.x, 192.168.x)
- * - Permits loopback only in non-production development
- */
-function parseSafeCoachEndpoint(rawUrl?: string): URL | null {
-  if (!rawUrl) return null;
+// Allow loopback in local dev only; require HTTPS and block private/metadata IPs in prod.
+function getSafeCoachUrl(raw?: string): URL | null {
+  if (!raw) return null;
 
-  let parsed: URL;
+  let url: URL;
   try {
-    parsed = new URL(rawUrl);
+    url = new URL(raw);
   } catch {
     return null;
   }
 
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-    return null;
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return null;
+
+  const host = url.hostname.toLowerCase();
+  if (host === 'localhost' || host === '127.0.0.1' || host === '::1') {
+    return process.env.NODE_ENV === 'production' ? null : url;
   }
 
-  const host = parsed.hostname.toLowerCase();
-  const isLoopback = host === 'localhost' || host === '127.0.0.1' || host === '::1';
+  if (url.protocol !== 'https:') return null;
 
-  if (isLoopback) {
-    return process.env.NODE_ENV === 'production' ? null : parsed;
-  }
-
-  // Require HTTPS outside local dev
-  if (parsed.protocol !== 'https:') return null;
-
-  // Reject private / link-local IP literals
-  if (
+  const isPrivateIp =
     /^10\./.test(host) ||
     /^192\.168\./.test(host) ||
     /^169\.254\./.test(host) ||
     /^172\.(1[6-9]|2\d|3[0-1])\./.test(host) ||
-    host === '0.0.0.0'
-  ) {
-    return null;
-  }
+    host === '0.0.0.0';
 
-  return parsed;
+  return isPrivateIp ? null : url;
 }
 
-function buildCoachSystemPrompt(
+function buildCoachPrompt(
   profile: ValidatedProfileContext,
   todayFood: Array<{ description: string; calories: number }>
 ): string {
-  const foodSummary =
+  const foodList =
     todayFood.length > 0
       ? todayFood.map((f) => `${f.description} (${f.calories} kcal)`).join(', ')
       : 'Nothing logged yet';
 
-  const goalLabel =
-    profile.fitness_goal === 'lose_weight'
-      ? 'LOSE WEIGHT (caloric deficit)'
-      : profile.fitness_goal === 'build_muscle'
-        ? 'BUILD MUSCLE (caloric surplus)'
-        : 'MAINTAIN HEALTH';
+  let goal = 'MAINTAIN HEALTH';
+  if (profile.fitness_goal === 'lose_weight') goal = 'LOSE WEIGHT (caloric deficit)';
+  if (profile.fitness_goal === 'build_muscle') goal = 'BUILD MUSCLE (caloric surplus)';
 
   return `You are VORTEX - an elite AI fitness coach. You are direct, encouraging, and grounded in exercise physiology.
 
@@ -114,8 +93,8 @@ USER METRICS:
 - Gender: ${profile.gender ?? 'Unknown'}
 - Activity: ${profile.activity_level ?? 'Unknown'}
 - Daily Calorie Target: ${profile.tdee ?? 'Unknown'} kcal
-- Goal: ${goalLabel}
-- Logged Today: ${foodSummary}`;
+- Goal: ${goal}
+- Logged Today: ${foodList}`;
 }
 
 export async function generateCoachReply(payload: {
@@ -124,18 +103,15 @@ export async function generateCoachReply(payload: {
   todayFood: Array<{ description: string; calories: number }>;
   history: Array<{ role: 'user' | 'assistant'; content: string }>;
 }): Promise<string> {
-  // Prefer external Python coach service when explicitly configured & valid
-  const safeEndpoint = parseSafeCoachEndpoint(process.env.PYTHON_COACH_URL);
-  if (safeEndpoint) {
+  const coachUrl = getSafeCoachUrl(process.env.PYTHON_COACH_URL);
+  if (coachUrl) {
     try {
-      const headers: Record<string, string> = {
-        'Content-Type': 'application/json',
-      };
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
       if (process.env.PYTHON_COACH_SECRET) {
         headers['X-Coach-Secret'] = process.env.PYTHON_COACH_SECRET;
       }
 
-      const pythonRes = await fetch(safeEndpoint, {
+      const res = await fetch(coachUrl, {
         method: 'POST',
         headers,
         body: JSON.stringify(payload),
@@ -143,13 +119,12 @@ export async function generateCoachReply(payload: {
         signal: AbortSignal.timeout(8000),
       });
 
-      if (pythonRes.ok) {
-        const data = (await pythonRes.json()) as { reply?: unknown };
-        const reply = cleanText(data.reply, 4000);
-        if (reply) return data.reply as string;
+      if (res.ok) {
+        const data = (await res.json()) as { reply?: unknown };
+        if (cleanText(data.reply, 4000)) return data.reply as string;
       }
     } catch {
-      // Fall through to built-in Groq coach if external service is offline in dev
+      // Fall back to Groq directly if Python service isn't running
     }
   }
 
@@ -157,11 +132,10 @@ export async function generateCoachReply(payload: {
     throw new Error('Coach AI backend is unavailable');
   }
 
-  const systemPrompt = buildCoachSystemPrompt(payload.profile, payload.todayFood);
-  const completion = await groq.chat.completions.create({
+  const res = await groq.chat.completions.create({
     model: 'llama-3.3-70b-versatile',
     messages: [
-      { role: 'system', content: systemPrompt },
+      { role: 'system', content: buildCoachPrompt(payload.profile, payload.todayFood) },
       ...payload.history.slice(-10),
       { role: 'user', content: payload.message },
     ],
@@ -169,6 +143,5 @@ export async function generateCoachReply(payload: {
     max_tokens: 650,
   });
 
-  const reply = completion.choices[0]?.message?.content;
-  return reply || 'I could not generate a response just now. Try asking again.';
+  return res.choices[0]?.message?.content || 'I could not generate a response just now. Try asking again.';
 }

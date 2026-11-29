@@ -1,13 +1,9 @@
 import { NextResponse } from 'next/server';
 
-/**
- * Next.js 16 Request Proxy: attaches strict baseline security headers
- * to every document and API response without relying on mutable module globals.
- */
 export function proxy() {
   const isDev = process.env.NODE_ENV === 'development';
 
-  const cspDirectives = [
+  const csp = [
     "default-src 'self'",
     `script-src 'self' 'unsafe-inline'${isDev ? " 'unsafe-eval'" : ''} https://pagead2.googlesyndication.com`,
     "style-src 'self' 'unsafe-inline'",
@@ -21,24 +17,18 @@ export function proxy() {
     ...(isDev ? [] : ['upgrade-insecure-requests']),
   ];
 
-  const response = NextResponse.next();
+  const res = NextResponse.next();
+  res.headers.set('Content-Security-Policy', csp.join('; '));
+  res.headers.set('X-Content-Type-Options', 'nosniff');
+  res.headers.set('X-Frame-Options', 'DENY');
+  res.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
+  res.headers.set('Permissions-Policy', 'camera=(), microphone=(), geolocation=(), browsing-topics=()');
 
-  response.headers.set('Content-Security-Policy', cspDirectives.join('; '));
-  response.headers.set('X-Content-Type-Options', 'nosniff');
-  response.headers.set('X-Frame-Options', 'DENY');
-  response.headers.set('Referrer-Policy', 'strict-origin-when-cross-origin');
-  response.headers.set(
-    'Permissions-Policy',
-    'camera=(), microphone=(), geolocation=(), browsing-topics=()'
-  );
   if (!isDev) {
-    response.headers.set(
-      'Strict-Transport-Security',
-      'max-age=63072000; includeSubDomains; preload'
-    );
+    res.headers.set('Strict-Transport-Security', 'max-age=63072000; includeSubDomains; preload');
   }
 
-  return response;
+  return res;
 }
 
 export const config = {

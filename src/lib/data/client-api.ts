@@ -12,10 +12,6 @@ export class ApiError extends Error {
   }
 }
 
-/**
- * Authenticated HTTP client seam for calling Next.js API routes.
- * Attaches the active Supabase bearer token and throws structured ApiErrors.
- */
 export async function authedRequest<TResponse>(
   path: string,
   options: { method?: 'GET' | 'POST' | 'DELETE'; body?: unknown } = {}
@@ -37,21 +33,21 @@ export async function authedRequest<TResponse>(
     headers['Content-Type'] = 'application/json';
   }
 
-  const response = await fetch(path, {
+  const res = await fetch(path, {
     method,
     headers,
     body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
   });
 
-  const payload = await response.json().catch(() => ({}));
+  const data = await res.json().catch(() => ({}));
 
-  if (!response.ok) {
-    const message =
-      (typeof payload?.error === 'string' && payload.error) ||
-      payload?.error?.message ||
-      `Request failed (${response.status})`;
-    throw new ApiError(message, response.status, payload?.error?.code);
+  if (!res.ok) {
+    const msg =
+      (typeof data?.error === 'string' && data.error) ||
+      data?.error?.message ||
+      `Request failed (${res.status})`;
+    throw new ApiError(msg, res.status, data?.error?.code);
   }
 
-  return payload as TResponse;
+  return data as TResponse;
 }

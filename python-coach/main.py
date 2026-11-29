@@ -1,8 +1,3 @@
-"""
-VORTEX AI Coach - Python FastAPI Backend
-Run: uvicorn main:app --host 127.0.0.1 --port 8000 --reload
-"""
-
 from fastapi import FastAPI, HTTPException, Header
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel, Field
@@ -17,15 +12,14 @@ load_dotenv(".env")
 
 app = FastAPI(title="VORTEX AI Coach API", version="1.1.0")
 
-# Explicit origin allowlist (wildcards like https://*.vercel.app are invalid in allow_origins)
-configured_site = os.getenv("NEXT_PUBLIC_SITE_URL", "").strip()
-allowed_origins = ["http://localhost:3000"]
-if configured_site:
-    allowed_origins.append(configured_site)
+site_url = os.getenv("NEXT_PUBLIC_SITE_URL", "").strip()
+origins = ["http://localhost:3000"]
+if site_url:
+    origins.append(site_url)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=allowed_origins,
+    allow_origins=origins,
     allow_origin_regex=r"^https://[a-zA-Z0-9-]+\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["POST", "GET"],
@@ -33,7 +27,7 @@ app.add_middleware(
 )
 
 groq_client = Groq(api_key=os.getenv("GROQ_API_KEY"))
-COACH_SHARED_SECRET = os.getenv("PYTHON_COACH_SECRET", "")
+SHARED_SECRET = os.getenv("PYTHON_COACH_SECRET", "")
 
 
 class FoodItem(BaseModel):
@@ -68,23 +62,20 @@ class CoachResponse(BaseModel):
     reply: str
 
 
-def build_food_summary(food_items: List[FoodItem]) -> str:
-    if not food_items:
+def format_food_list(items: List[FoodItem]) -> str:
+    if not items:
         return "Nothing logged yet"
-    return ", ".join(f"{f.description} ({f.calories} kcal)" for f in food_items)
+    return ", ".join(f"{item.description} ({item.calories} kcal)" for item in items)
 
 
-def build_goal_text(fitness_goal: Optional[str]) -> str:
-    goals = {
-        "lose_weight": "LOSE WEIGHT (caloric deficit)",
-        "build_muscle": "BUILD MUSCLE (caloric surplus)",
-    }
-    return goals.get(fitness_goal or "", "MAINTAIN HEALTH")
-
-
-def build_system_prompt(profile: Optional[UserProfile], food_summary: str) -> str:
+def build_prompt(profile: Optional[UserProfile], food_summary: str) -> str:
     p = profile or UserProfile()
-    goal_text = build_goal_text(p.fitness_goal)
+    goal = "MAINTAIN HEALTH"
+    if p.fitness_goal == "lose_weight":
+        goal = "LOSE WEIGHT (caloric deficit)"
+    elif p.fitness_goal == "build_muscle":
+        goal = "BUILD MUSCLE (caloric surplus)"
+
     return f"""You are VORTEX - an elite AI fitness coach. You are direct, encouraging, and grounded in sports science.
 
 RULES:
@@ -102,13 +93,13 @@ USER DATA:
 - Gender: {p.gender or 'Unknown'}
 - Activity Level: {p.activity_level or 'Unknown'}
 - Daily Calorie Target (TDEE): {p.tdee or 'Unknown'} kcal
-- Fitness Goal: {goal_text}
+- Fitness Goal: {goal}
 
 TODAY'S FOOD LOG: {food_summary}"""
 
 
 @app.get("/")
-def root():
+def health():
     return {"status": "ok"}
 
 
@@ -117,15 +108,14 @@ async def coach(
     req: CoachRequest,
     x_coach_secret: Optional[str] = Header(default=None),
 ):
-    if COACH_SHARED_SECRET:
-        if not x_coach_secret or not hmac.compare_digest(x_coach_secret, COACH_SHARED_SECRET):
+    if SHARED_SECRET:
+        if not x_coach_secret or not hmac.compare_digest(x_coach_secret, SHARED_SECRET):
             raise HTTPException(status_code=401, detail="Unauthorized")
 
     try:
-        food_summary = build_food_summary(req.todayFood or [])
-        system_prompt = build_system_prompt(req.profile, food_summary)
+        food_summary = format_food_list(req.todayFood or [])
+        messages = [{"role": "system", "content": build_prompt(req.profile, food_summary)}]
 
-        messages = [{"role": "system", "content": system_prompt}]
         for msg in (req.history or [])[-10:]:
             messages.append({"role": msg.role, "content": msg.content})
         messages.append({"role": "user", "content": req.message})

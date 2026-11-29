@@ -7,34 +7,25 @@ export interface AuthContext {
   token: string;
 }
 
-function getSupabaseConfig() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const anonKey = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  return { url, anonKey };
+function getSupabaseEnv() {
+  return {
+    url: process.env.NEXT_PUBLIC_SUPABASE_URL,
+    anonKey: process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY,
+  };
 }
 
-/**
- * Creates a request-scoped Supabase client acting as the authenticated user
- * so Row Level Security (RLS) applies automatically.
- */
 export function createUserScopedSupabase(token: string) {
-  const { url, anonKey } = getSupabaseConfig();
+  const { url, anonKey } = getSupabaseEnv();
   if (!url || !anonKey) {
     throw new Error('Supabase environment variables are not configured');
   }
 
   return createClient(url, anonKey, {
     auth: { autoRefreshToken: false, persistSession: false },
-    global: {
-      headers: { Authorization: `Bearer ${token}` },
-    },
+    global: { headers: { Authorization: `Bearer ${token}` } },
   });
 }
 
-/**
- * Creates a privileged Supabase Admin client (server-only).
- * Returns null if SUPABASE_SERVICE_ROLE_KEY is missing.
- */
 export function getSupabaseAdmin() {
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const serviceKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
@@ -45,87 +36,59 @@ export function getSupabaseAdmin() {
   });
 }
 
-/**
- * Constant-time string comparison via fixed-length SHA-256 digests.
- */
 export function secureStringEqual(a: string, b: string): boolean {
-  const digestA = crypto.createHash('sha256').update(a).digest();
-  const digestB = crypto.createHash('sha256').update(b).digest();
-  return crypto.timingSafeEqual(digestA, digestB);
+  const hashA = crypto.createHash('sha256').update(a).digest();
+  const hashB = crypto.createHash('sha256').update(b).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
 }
 
-/**
- * Checks whether an email matches the server-configured ADMIN_EMAIL.
- */
 export function isConfiguredAdminEmail(email?: string | null): boolean {
   const adminEmail = process.env.ADMIN_EMAIL?.trim().toLowerCase();
   if (!adminEmail || !email) return false;
   return secureStringEqual(email.trim().toLowerCase(), adminEmail);
 }
 
-/**
- * Verifies the Bearer JWT on an incoming API request.
- * Returns either { auth } or a ready-to-return 401/500 NextResponse.
- */
 export async function authenticateRequest(
   request: Request
 ): Promise<{ auth: AuthContext; errorResponse?: never } | { auth?: never; errorResponse: NextResponse }> {
-  const authHeader = request.headers.get('authorization');
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+  const header = request.headers.get('authorization');
+  if (!header || !header.startsWith('Bearer ')) {
     return {
-      errorResponse: NextResponse.json(
-        { error: 'Authentication required' },
-        { status: 401 }
-      ),
+      errorResponse: NextResponse.json({ error: 'Authentication required' }, { status: 401 }),
     };
   }
 
-  const token = authHeader.slice('Bearer '.length).trim();
+  const token = header.slice('Bearer '.length).trim();
   if (!token || token.length > 4096) {
     return {
-      errorResponse: NextResponse.json(
-        { error: 'Invalid authorization token' },
-        { status: 401 }
-      ),
+      errorResponse: NextResponse.json({ error: 'Invalid authorization token' }, { status: 401 }),
     };
   }
 
-  const { url, anonKey } = getSupabaseConfig();
+  const { url, anonKey } = getSupabaseEnv();
   if (!url || !anonKey) {
-    console.error('Supabase env configuration missing in route handler');
+    console.error('Missing Supabase env config');
     return {
-      errorResponse: NextResponse.json(
-        { error: 'Server configuration error' },
-        { status: 500 }
-      ),
+      errorResponse: NextResponse.json({ error: 'Server configuration error' }, { status: 500 }),
     };
   }
 
   try {
-    const client = createClient(url, anonKey, {
+    const sb = createClient(url, anonKey, {
       auth: { autoRefreshToken: false, persistSession: false },
     });
-    const {
-      data: { user },
-      error,
-    } = await client.auth.getUser(token);
+    const { data: { user }, error } = await sb.auth.getUser(token);
 
     if (error || !user) {
       return {
-        errorResponse: NextResponse.json(
-          { error: 'Invalid or expired session' },
-          { status: 401 }
-        ),
+        errorResponse: NextResponse.json({ error: 'Invalid or expired session' }, { status: 401 }),
       };
     }
 
     return { auth: { user, token } };
   } catch {
     return {
-      errorResponse: NextResponse.json(
-        { error: 'Authentication verification failed' },
-        { status: 401 }
-      ),
+      errorResponse: NextResponse.json({ error: 'Authentication verification failed' }, { status: 401 }),
     };
   }
 }

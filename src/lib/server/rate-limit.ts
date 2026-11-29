@@ -5,42 +5,35 @@ interface Bucket {
   resetAt: number;
 }
 
-/**
- * Sliding/fixed-window rate limiter.
- * Supports Upstash Redis REST when UPSTASH_REDIS_REST_URL & UPSTASH_REDIS_REST_TOKEN
- * are configured for multi-instance deployments, with a bounded in-memory fallback
- * for single-instance / local development.
- */
-const MAX_LOCAL_BUCKETS = 10_000;
-const localBuckets = new Map<string, Bucket>();
+// Use Upstash Redis when configured for multi-instance deploys; otherwise fall back to a bounded Map.
+const MAX_BUCKETS = 10_000;
+const buckets = new Map<string, Bucket>();
 
-function pruneIfNeeded(now: number) {
-  if (localBuckets.size < MAX_LOCAL_BUCKETS) return;
-  for (const [key, bucket] of localBuckets) {
-    if (now > bucket.resetAt) {
-      localBuckets.delete(key);
-    }
+function evictExpired(now: number) {
+  if (buckets.size < MAX_BUCKETS) return;
+  for (const [k, v] of buckets) {
+    if (now > v.resetAt) buckets.delete(k);
   }
-  if (localBuckets.size >= MAX_LOCAL_BUCKETS) {
-    const oldestKey = localBuckets.keys().next().value;
-    if (oldestKey) localBuckets.delete(oldestKey);
+  if (buckets.size >= MAX_BUCKETS) {
+    const oldest = buckets.keys().next().value;
+    if (oldest) buckets.delete(oldest);
   }
 }
 
-async function checkUpstashLimit(
+async function checkRedisLimit(
   key: string,
   limit: number,
   windowSeconds: number
 ): Promise<boolean | null> {
-  const redisUrl = process.env.UPSTASH_REDIS_REST_URL;
-  const redisToken = process.env.UPSTASH_REDIS_REST_TOKEN;
-  if (!redisUrl || !redisToken) return null;
+  const url = process.env.UPSTASH_REDIS_REST_URL;
+  const token = process.env.UPSTASH_REDIS_REST_TOKEN;
+  if (!url || !token) return null;
 
   try {
-    const res = await fetch(`${redisUrl}/pipeline`, {
+    const res = await fetch(`${url}/pipeline`, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${redisToken}`,
+        Authorization: `Bearer ${token}`,
         'Content-Type': 'application/json',
       },
       body: JSON.stringify([
@@ -51,9 +44,8 @@ async function checkUpstashLimit(
     });
 
     if (!res.ok) return null;
-    const results = (await res.json()) as Array<{ result?: number }>;
-    const count = Number(results?.[0]?.result ?? 1);
-    return count <= limit;
+    const rows = (await res.json()) as Array<{ result?: number }>;
+    return Number(rows?.[0]?.result ?? 1) <= limit;
   } catch {
     return null;
   }
@@ -66,9 +58,9 @@ export async function enforceRateLimit(options: {
 }): Promise<NextResponse | null> {
   const { key, limit, windowSeconds } = options;
 
-  const distributedAllowed = await checkUpstashLimit(key, limit, windowSeconds);
-  if (distributedAllowed !== null) {
-    if (!distributedAllowed) {
+  const redisAllowed = await checkRedisLimit(key, limit, windowSeconds);
+  if (redisAllowed !== null) {
+    if (!redisAllowed) {
       return NextResponse.json(
         { error: 'Rate limit exceeded. Please wait a moment and try again.' },
         { status: 429, headers: { 'Retry-After': String(windowSeconds) } }
@@ -78,24 +70,23 @@ export async function enforceRateLimit(options: {
   }
 
   const now = Date.now();
-  const windowMs = windowSeconds * 1000;
-  pruneIfNeeded(now);
+  evictExpired(now);
 
-  const existing = localBuckets.get(key);
-  if (!existing || now > existing.resetAt) {
-    localBuckets.set(key, { count: 1, resetAt: now + windowMs });
+  const entry = buckets.get(key);
+  if (!entry || now > entry.resetAt) {
+    buckets.set(key, { count: 1, resetAt: now + windowSeconds * 1000 });
     return null;
   }
 
-  if (existing.count >= limit) {
-    const retryAfter = Math.max(1, Math.ceil((existing.resetAt - now) / 1000));
+  if (entry.count >= limit) {
+    const retryAfter = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
     return NextResponse.json(
       { error: 'Rate limit exceeded. Please wait a moment and try again.' },
       { status: 429, headers: { 'Retry-After': String(retryAfter) } }
     );
   }
 
-  existing.count += 1;
+  entry.count += 1;
   return null;
 }
 

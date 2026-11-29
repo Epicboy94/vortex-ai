@@ -30,7 +30,7 @@ export interface BiometricSnapshot {
   dailyTargetCalories: number;
 }
 
-const ACTIVITY_MULTIPLIERS: Record<ActivityLevel, number> = {
+const ACTIVITY_FACTOR: Record<ActivityLevel, number> = {
   sedentary: 1.2,
   light: 1.375,
   moderate: 1.55,
@@ -38,30 +38,24 @@ const ACTIVITY_MULTIPLIERS: Record<ActivityLevel, number> = {
   very_active: 1.9,
 };
 
-const GOAL_CALORIE_OFFSET: Record<FitnessGoal, number> = {
+const GOAL_OFFSET: Record<FitnessGoal, number> = {
   lose_weight: -500,
   be_healthy: 0,
   build_muscle: 300,
 };
 
-const GOAL_LABELS: Record<FitnessGoal, { label: string; badge: string }> = {
+const GOAL_INFO: Record<FitnessGoal, { label: string; badge: string }> = {
   lose_weight: { label: 'Lose Weight', badge: 'Fat Loss Deficit' },
   be_healthy: { label: 'Be Healthy', badge: 'Balanced Maintenance' },
   build_muscle: { label: 'Build Muscle', badge: 'Lean Hypertrophy Surplus' },
 };
 
-/**
- * Computes Body Mass Index rounded to one decimal place.
- */
 export function calculateBMI(weightKg: number, heightCm: number): number {
   if (weightKg <= 0 || heightCm <= 0) return 0;
-  const heightM = heightCm / 100;
-  return Math.round((weightKg / (heightM * heightM)) * 10) / 10;
+  const meters = heightCm / 100;
+  return Math.round((weightKg / (meters * meters)) * 10) / 10;
 }
 
-/**
- * Classifies BMI according to standard WHO adult thresholds.
- */
 export function getBMICategory(bmi: number): BMICategoryInfo {
   if (bmi < 18.5) {
     return {
@@ -105,9 +99,7 @@ export function getBMICategory(bmi: number): BMICategoryInfo {
   };
 }
 
-/**
- * Basal Metabolic Rate via Mifflin-St Jeor equation.
- */
+// Mifflin-St Jeor equation
 export function calculateBMR(
   weightKg: number,
   heightCm: number,
@@ -118,43 +110,31 @@ export function calculateBMR(
   return Math.round(gender === 'male' ? base + 5 : base - 161);
 }
 
-/**
- * Total Daily Energy Expenditure derived from BMR and activity factor.
- */
 export function calculateTDEE(bmr: number, activityLevel: string): number {
-  const factor = ACTIVITY_MULTIPLIERS[activityLevel as ActivityLevel] ?? 1.2;
+  const factor = ACTIVITY_FACTOR[activityLevel as ActivityLevel] ?? 1.2;
   return Math.round(bmr * factor);
 }
 
-/**
- * Adjusts maintenance TDEE to match the user's selected fitness goal.
- */
 export function adjustTDEEForGoal(tdee: number, goal: string): number {
-  const offset = GOAL_CALORIE_OFFSET[goal as FitnessGoal] ?? 0;
+  const offset = GOAL_OFFSET[goal as FitnessGoal] ?? 0;
   return Math.max(1200, Math.round(tdee + offset));
 }
 
 export function getGoalDisplay(goal?: string | null): { label: string; badge: string } {
-  return GOAL_LABELS[(goal as FitnessGoal) ?? 'be_healthy'] ?? GOAL_LABELS.be_healthy;
+  return GOAL_INFO[(goal as FitnessGoal) ?? 'be_healthy'] ?? GOAL_INFO.be_healthy;
 }
 
-/**
- * Deep biometric calculation interface: computes BMI, category, BMR,
- * maintenance TDEE, and goal-adjusted daily target in one place.
- */
 export function computeBiometrics(input: BiometricInput): BiometricSnapshot {
   const bmi = calculateBMI(input.weightKg, input.heightCm);
-  const bmiCategory = getBMICategory(bmi);
   const bmr = calculateBMR(input.weightKg, input.heightCm, input.age, input.gender);
   const baseTdee = calculateTDEE(bmr, input.activityLevel);
-  const dailyTargetCalories = adjustTDEEForGoal(baseTdee, input.fitnessGoal);
 
   return {
     bmi,
-    bmiCategory,
+    bmiCategory: getBMICategory(bmi),
     bmr,
     baseTdee,
-    dailyTargetCalories,
+    dailyTargetCalories: adjustTDEEForGoal(baseTdee, input.fitnessGoal),
   };
 }
 
@@ -180,14 +160,11 @@ export function getHoursElapsedToday(): number {
   return now.getHours() + now.getMinutes() / 60;
 }
 
-/**
- * Returns local calendar YYYY-MM-DD so client queries align with the user's clock.
- */
 export function getLocalDateKey(date: Date = new Date()): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, '0');
-  const day = String(date.getDate()).padStart(2, '0');
-  return `${year}-${month}-${day}`;
+  const y = date.getFullYear();
+  const m = String(date.getMonth() + 1).padStart(2, '0');
+  const d = String(date.getDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
 }
 
 export function getLocalDayBoundsISO(date: Date = new Date()): { startISO: string; endISO: string } {
