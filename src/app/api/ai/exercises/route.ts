@@ -1,57 +1,65 @@
-import { groq } from '@/lib/groq';
 import { NextResponse } from 'next/server';
+import { authenticateRequest } from '@/lib/server/auth';
+import { enforceRateLimit } from '@/lib/server/rate-limit';
+import { runGroqJsonCompletion } from '@/lib/server/ai-gateway';
+import {
+  parseJsonBody,
+  RequestValidationError,
+  sanitizeExercisesOutput,
+  validateExercisesPayload,
+  validationErrorResponse,
+} from '@/lib/server/validation';
 
-export async function POST(req: Request) {
+export async function POST(request: Request) {
+  const { auth, errorResponse } = await authenticateRequest(request);
+  if (errorResponse) return errorResponse;
+
+  const rateLimited = await enforceRateLimit({
+    key: `ai-exercises:${auth.user.id}`,
+    limit: 20,
+    windowSeconds: 900,
+  });
+  if (rateLimited) return rateLimited;
+
   try {
-    const { targetBurn, profile } = await req.json();
+    const body = await parseJsonBody(request, 8192);
+    const { targetBurn, profile } = validateExercisesPayload(body);
 
-    const completion = await groq.chat.completions.create({
-      model: 'llama-3.3-70b-versatile',
-      messages: [
-        {
-          role: 'system',
-          content: `You are a certified fitness trainer. Generate a workout plan to burn approximately ${targetBurn} calories.
-Consider the user's profile for appropriate exercise difficulty.
-Return ONLY a JSON object with an "exercises" array. Each exercise should have:
+    const rawOutput = await runGroqJsonCompletion({
+      systemPrompt: `You are a certified strength and conditioning specialist.
+Create a safe, effective workout plan targeting approximately ${targetBurn} kcal total burn.
+Return ONLY valid JSON:
 {
   "exercises": [
     {
       "name": "Exercise Name",
       "duration": "X minutes",
       "calories_burn": number,
-      "instructions": "Brief clear instructions (1-2 sentences)",
+      "instructions": "Clear 1-2 sentence form cues",
       "intensity": "Low|Medium|High|Extreme"
     }
   ]
 }
-Include 5-7 exercises. Make sure total calories_burn approximately equals ${targetBurn}.
-Mix cardio, strength, and flexibility exercises.
-All exercises should be doable at home or gym.`,
-        },
-        {
-          role: 'user',
-          content: `Generate workout for: Weight ${profile.weight}kg, Height ${profile.height}cm, Age ${profile.age}, Gender ${profile.gender}, Activity level ${profile.activity_level}. Target burn: ${targetBurn} calories.`,
-        },
-      ],
-      temperature: 0.5,
-      max_tokens: 800,
+Include 5-7 exercises mixing cardio, resistance, and mobility suited to the athlete's profile.`,
+      userPrompt: `Target burn: ${targetBurn} kcal. Profile: weight=${profile.weight ?? 70}kg, height=${profile.height ?? 170}cm, age=${profile.age ?? 25}, gender=${profile.gender ?? 'unspecified'}, activity=${profile.activity_level ?? 'moderate'}.`,
+      temperature: 0.45,
+      maxTokens: 900,
     });
 
-    const text = completion.choices[0]?.message?.content || '{}';
-    const jsonMatch = text.match(/\{[\s\S]*\}/);
-    const data = jsonMatch ? JSON.parse(jsonMatch[0]) : { exercises: [] };
+    const sanitized = sanitizeExercisesOutput(rawOutput);
+    if (sanitized.exercises.length === 0) {
+      throw new Error('Model returned zero exercises');
+    }
 
-    return NextResponse.json(data);
-  } catch (error) {
-    console.error('Exercise generation error:', error);
-    return NextResponse.json({
-      exercises: [
-        { name: 'Jumping Jacks', duration: '5 minutes', calories_burn: 50, instructions: 'Jump while spreading arms and legs wide.', intensity: 'Medium' },
-        { name: 'Push-ups', duration: '5 minutes', calories_burn: 40, instructions: 'Standard push-ups, keep body straight.', intensity: 'Medium' },
-        { name: 'Squats', duration: '5 minutes', calories_burn: 45, instructions: 'Stand shoulder-width, lower hips as if sitting.', intensity: 'Medium' },
-        { name: 'Plank', duration: '3 minutes', calories_burn: 25, instructions: 'Hold forearm plank position.', intensity: 'Low' },
-        { name: 'Burpees', duration: '5 minutes', calories_burn: 60, instructions: 'Squat, jump back, push-up, jump forward, jump up.', intensity: 'High' },
-      ],
-    });
+    return NextResponse.json(sanitized);
+  } catch (err) {
+    if (err instanceof RequestValidationError) {
+      return validationErrorResponse(err);
+    }
+    console.error('Exercise generation error:', err);
+    return NextResponse.json(
+      { error: 'Unable to generate workout right now. Please try again.' },
+      { status: 502 }
+    );
   }
 }
