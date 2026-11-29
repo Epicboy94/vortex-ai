@@ -1,155 +1,118 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { motion, AnimatePresence } from 'framer-motion';
-import { Zap, ArrowRight, ArrowLeft, Activity, Ruler, Weight, Calendar, User2, Loader2, Target } from 'lucide-react';
+import {
+  Zap, ArrowRight, ArrowLeft, Activity, Ruler, Weight,
+  Calendar, User2, Loader2, Target, AlertCircle,
+} from 'lucide-react';
 import { supabase } from '@/lib/supabase';
-import { calculateBMI, getBMICategory, calculateBMR, calculateTDEE, adjustTDEEForGoal } from '@/lib/health';
+import { computeBiometrics, getLocalDateKey } from '@/lib/fitness/metrics';
 
-const activityLevels = [
-  { value: 'sedentary', label: 'Sedentary', desc: 'Little or no exercise, desk job' },
-  { value: 'light', label: 'Lightly Active', desc: 'Light exercise 1-3 days/week' },
-  { value: 'moderate', label: 'Moderately Active', desc: 'Moderate exercise 3-5 days/week' },
-  { value: 'active', label: 'Very Active', desc: 'Hard exercise 6-7 days/week' },
-  { value: 'very_active', label: 'Extremely Active', desc: 'Very hard exercise, physical job' },
+const ACTIVITY_OPTIONS = [
+  { value: 'sedentary', label: 'Sedentary', desc: 'Desk work, minimal daily movement' },
+  { value: 'light', label: 'Lightly Active', desc: 'Light sessions 1-3 days per week' },
+  { value: 'moderate', label: 'Moderately Active', desc: 'Structured workouts 3-5 days per week' },
+  { value: 'active', label: 'Very Active', desc: 'Intense training 6-7 days per week' },
+  { value: 'very_active', label: 'Athlete / Physical Job', desc: 'High daily output or twice-daily training' },
 ];
 
-const fitnessGoals = [
-  { value: 'lose_weight', label: 'Lose Weight', emoji: '🔥', desc: 'Burn fat & slim down with caloric deficit' },
-  { value: 'be_healthy', label: 'Be Healthy', emoji: '❤️', desc: 'Maintain fitness & overall wellness' },
-  { value: 'build_muscle', label: 'Build Muscle', emoji: '🏋️', desc: 'Gain lean mass & strength with surplus' },
+const GOAL_OPTIONS = [
+  { value: 'lose_weight', label: 'Lose Weight', emoji: '🔥', desc: 'Sustainable 500 kcal daily deficit' },
+  { value: 'be_healthy', label: 'Maintain & Thrive', emoji: '❤️', desc: 'Balanced maintenance calories & energy' },
+  { value: 'build_muscle', label: 'Build Muscle', emoji: '🏋️', desc: 'Controlled 300 kcal hypertrophy surplus' },
 ];
 
 export default function OnboardingPage() {
   const router = useRouter();
   const [step, setStep] = useState(0);
-  const [showSplash, setShowSplash] = useState(true);
-  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   const [gender, setGender] = useState('');
-  const [age, setAge] = useState('');
-  const [heightCm, setHeightCm] = useState('');
-  const [weightKg, setWeightKg] = useState('');
+  const [age, setAge] = useState('25');
+  const [heightCm, setHeightCm] = useState('172');
+  const [weightKg, setWeightKg] = useState('70');
   const [activityLevel, setActivityLevel] = useState('');
   const [fitnessGoal, setFitnessGoal] = useState('');
 
-  // Splash screen timer
-  useEffect(() => {
-    const timer = setTimeout(() => setShowSplash(false), 3000);
-    return () => clearTimeout(timer);
-  }, []);
+  const biometrics =
+    heightCm && weightKg && age && gender
+      ? computeBiometrics({
+          weightKg: Number(weightKg),
+          heightCm: Number(heightCm),
+          age: Number(age),
+          gender,
+          activityLevel: activityLevel || 'moderate',
+          fitnessGoal: fitnessGoal || 'be_healthy',
+        })
+      : null;
 
-  const bmi = heightCm && weightKg ? calculateBMI(Number(weightKg), Number(heightCm)) : 0;
-  const bmiCategory = bmi ? getBMICategory(bmi) : null;
+  async function handleFinish() {
+    setSaving(true);
+    setErrorMsg('');
 
-  const handleFinish = async () => {
-    setLoading(true);
+    try {
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) {
+        router.replace('/login');
+        return;
+      }
 
-    const { data: { user } } = await supabase.auth.getUser();
-    if (!user) {
-      router.push('/login');
-      return;
+      const snapshot = computeBiometrics({
+        weightKg: Number(weightKg),
+        heightCm: Number(heightCm),
+        age: Number(age),
+        gender,
+        activityLevel,
+        fitnessGoal,
+      });
+
+      const { error } = await supabase.from('profiles').upsert(
+        {
+          user_id: user.id,
+          gender,
+          age: Number(age),
+          height: Number(heightCm),
+          weight: Number(weightKg),
+          activity_level: activityLevel,
+          fitness_goal: fitnessGoal,
+          bmi: snapshot.bmi,
+          bmr: snapshot.bmr,
+          tdee: snapshot.dailyTargetCalories,
+          streak_count: 1,
+          last_active_date: getLocalDateKey(),
+          xp: 0,
+          level: 1,
+          badges: [],
+          is_pro: false,
+        },
+        { onConflict: 'user_id' }
+      );
+
+      if (error) throw error;
+
+      await supabase.from('weight_logs').insert({
+        user_id: user.id,
+        weight: Number(weightKg),
+      });
+
+      router.replace('/dashboard');
+    } catch {
+      setErrorMsg('Could not save your profile right now. Please try again.');
+      setSaving(false);
     }
-
-    const h = Number(heightCm);
-    const w = Number(weightKg);
-    const a = Number(age);
-    const bmr = calculateBMR(w, h, a, gender);
-    const baseTdee = calculateTDEE(bmr, activityLevel);
-    const tdee = adjustTDEEForGoal(baseTdee, fitnessGoal);
-
-    await supabase.from('profiles').upsert({
-      user_id: user.id,
-      gender,
-      age: a,
-      height: h,
-      weight: w,
-      activity_level: activityLevel,
-      fitness_goal: fitnessGoal,
-      bmi: calculateBMI(w, h),
-      bmr,
-      tdee,
-      streak_count: 1,
-      last_active_date: new Date().toISOString().split('T')[0],
-      xp: 0,
-      level: 1,
-      badges: [],
-      is_pro: false,
-    }, { onConflict: 'user_id' });
-
-    // Log initial weight
-    await supabase.from('weight_logs').insert({
-      user_id: user.id,
-      weight: w,
-    });
-
-    router.push('/dashboard');
-  };
-
-  // Splash Screen
-  if (showSplash) {
-    return (
-      <div className="min-h-screen flex items-center justify-center bg-[#020617]">
-        <motion.div
-          className="flex flex-col items-center"
-          initial={{ opacity: 0, scale: 0.8 }}
-          animate={{ opacity: 1, scale: 1 }}
-          transition={{ duration: 0.8, ease: 'easeOut' }}
-        >
-          <motion.div
-            className="w-24 h-24 rounded-2xl bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center mb-6"
-            animate={{ 
-              boxShadow: [
-                '0 0 20px rgba(244,63,94,0.4)',
-                '0 0 60px rgba(244,63,94,0.8), 0 0 80px rgba(249,115,22,0.4)',
-                '0 0 20px rgba(244,63,94,0.4)',
-              ],
-              rotate: [0, 5, -5, 0],
-            }}
-            transition={{ duration: 2, repeat: Infinity }}
-          >
-            <Zap className="w-12 h-12 text-white" />
-          </motion.div>
-          <motion.h1
-            className="text-4xl font-bold gradient-text mb-2"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: 0.4 }}
-          >
-            Vortex AI
-          </motion.h1>
-          <motion.p
-            className="text-gray-500 text-sm"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.8 }}
-          >
-            Preparing your fitness journey...
-          </motion.p>
-          <motion.div
-            className="mt-8 w-48 h-1 rounded-full bg-gray-800 overflow-hidden"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            transition={{ delay: 0.6 }}
-          >
-            <motion.div
-              className="h-full rounded-full bg-gradient-to-r from-rose-500 to-orange-500"
-              initial={{ width: '0%' }}
-              animate={{ width: '100%' }}
-              transition={{ duration: 2.5, ease: 'easeInOut' }}
-            />
-          </motion.div>
-        </motion.div>
-      </div>
-    );
   }
 
   const steps = [
-    // Gender
     {
-      title: 'What\'s your gender?',
+      title: 'Biological sex',
+      subtitle: 'Used only for the Mifflin-St Jeor metabolic equation.',
       icon: User2,
+      valid: Boolean(gender),
       content: (
         <div className="grid grid-cols-2 gap-4">
           {[
@@ -158,186 +121,202 @@ export default function OnboardingPage() {
           ].map((g) => (
             <button
               key={g.value}
+              type="button"
               onClick={() => setGender(g.value)}
-              className={`card !p-6 text-center cursor-pointer transition-all ${
-                gender === g.value ? '!border-rose-500 !bg-rose-500/15' : ''
+              className={`card-interactive text-center !p-6 ${
+                gender === g.value ? '!border-brand-500 !bg-brand-500/12' : ''
               }`}
             >
-              <span className="text-4xl mb-2 block">{g.emoji}</span>
-              <span className="text-white font-medium">{g.label}</span>
+              <span className="text-4xl block mb-2">{g.emoji}</span>
+              <span className="text-sm font-semibold text-surface-50">{g.label}</span>
             </button>
           ))}
         </div>
       ),
-      valid: !!gender,
     },
-    // Age
     {
-      title: 'How old are you?',
+      title: 'Your age',
+      subtitle: 'Resting metabolic rate shifts slightly by age.',
       icon: Calendar,
+      valid: Number(age) >= 13 && Number(age) <= 100,
       content: (
-        <div className="max-w-xs mx-auto">
+        <div className="max-w-xs mx-auto text-center">
+          <label htmlFor="onboard-age" className="sr-only">Age in years</label>
           <input
+            id="onboard-age"
             type="number"
             value={age}
             onChange={(e) => setAge(e.target.value)}
-            className="input-field text-center text-3xl font-bold"
-            placeholder="25"
-            min="13"
-            max="100"
+            className="input-field text-center text-3xl font-bold tabular-nums"
+            min={13}
+            max={100}
           />
-          <p className="text-gray-500 text-sm text-center mt-3">years old</p>
+          <p className="text-xs text-surface-400 mt-3">Must be between 13 and 100 years</p>
         </div>
       ),
-      valid: Number(age) >= 13 && Number(age) <= 100,
     },
-    // Height
     {
-      title: 'What\'s your height?',
+      title: 'Your height',
+      subtitle: 'Measured in centimeters.',
       icon: Ruler,
+      valid: Number(heightCm) >= 100 && Number(heightCm) <= 250,
       content: (
-        <div className="max-w-xs mx-auto">
+        <div className="max-w-xs mx-auto text-center">
+          <label htmlFor="onboard-height" className="sr-only">Height in centimeters</label>
           <input
+            id="onboard-height"
             type="number"
             value={heightCm}
             onChange={(e) => setHeightCm(e.target.value)}
-            className="input-field text-center text-3xl font-bold"
-            placeholder="170"
-            min="100"
-            max="250"
+            className="input-field text-center text-3xl font-bold tabular-nums"
+            min={100}
+            max={250}
           />
-          <p className="text-gray-500 text-sm text-center mt-3">centimeters</p>
+          <p className="text-xs text-surface-400 mt-3">cm (100 - 250)</p>
         </div>
       ),
-      valid: Number(heightCm) >= 100 && Number(heightCm) <= 250,
     },
-    // Weight
     {
-      title: 'What\'s your weight?',
+      title: 'Current weight',
+      subtitle: 'You can update this weekly from Settings.',
       icon: Weight,
+      valid: Number(weightKg) >= 30 && Number(weightKg) <= 300,
       content: (
-        <div className="max-w-xs mx-auto">
+        <div className="max-w-xs mx-auto text-center">
+          <label htmlFor="onboard-weight" className="sr-only">Weight in kilograms</label>
           <input
+            id="onboard-weight"
             type="number"
+            step="0.1"
             value={weightKg}
             onChange={(e) => setWeightKg(e.target.value)}
-            className="input-field text-center text-3xl font-bold"
-            placeholder="70"
-            min="30"
-            max="300"
+            className="input-field text-center text-3xl font-bold tabular-nums"
+            min={30}
+            max={300}
           />
-          <p className="text-gray-500 text-sm text-center mt-3">kilograms</p>
+          <p className="text-xs text-surface-400 mt-3">kg (30 - 300)</p>
         </div>
       ),
-      valid: Number(weightKg) >= 30 && Number(weightKg) <= 300,
     },
-    // Activity Level
     {
-      title: 'Your activity level?',
+      title: 'Weekly activity level',
+      subtitle: 'Calibrates your daily Total Energy Expenditure.',
       icon: Activity,
+      valid: Boolean(activityLevel),
       content: (
-        <div className="space-y-3">
-          {activityLevels.map((level) => (
+        <div className="space-y-2.5">
+          {ACTIVITY_OPTIONS.map((lvl) => (
             <button
-              key={level.value}
-              onClick={() => setActivityLevel(level.value)}
-              className={`card !p-4 w-full text-left cursor-pointer transition-all ${
-                activityLevel === level.value ? '!border-rose-500 !bg-rose-500/15' : ''
+              key={lvl.value}
+              type="button"
+              onClick={() => setActivityLevel(lvl.value)}
+              className={`w-full text-left p-4 rounded-xl border transition-all ${
+                activityLevel === lvl.value
+                  ? 'bg-brand-500/12 border-brand-500/60'
+                  : 'bg-surface-900/70 border-white/8 hover:border-white/20'
               }`}
             >
-              <p className="text-white font-medium text-sm">{level.label}</p>
-              <p className="text-gray-500 text-xs mt-1">{level.desc}</p>
+              <p className="text-sm font-semibold text-surface-50">{lvl.label}</p>
+              <p className="text-xs text-surface-400 mt-0.5">{lvl.desc}</p>
             </button>
           ))}
         </div>
       ),
-      valid: !!activityLevel,
     },
-    // Fitness Goal (NEW STEP)
     {
-      title: 'What\'s your fitness goal?',
+      title: 'Primary goal',
+      subtitle: 'Sets your daily calorie budget and AI Coach priorities.',
       icon: Target,
+      valid: Boolean(fitnessGoal),
       content: (
         <div className="space-y-3">
-          {fitnessGoals.map((goal) => (
+          {GOAL_OPTIONS.map((g) => (
             <button
-              key={goal.value}
-              onClick={() => setFitnessGoal(goal.value)}
-              className={`card !p-5 w-full text-left cursor-pointer transition-all flex items-center gap-4 ${
-                fitnessGoal === goal.value ? '!border-rose-500 !bg-rose-500/15' : ''
+              key={g.value}
+              type="button"
+              onClick={() => setFitnessGoal(g.value)}
+              className={`w-full flex items-center gap-4 text-left p-4 rounded-xl border transition-all ${
+                fitnessGoal === g.value
+                  ? 'bg-brand-500/12 border-brand-500/60'
+                  : 'bg-surface-900/70 border-white/8 hover:border-white/20'
               }`}
             >
-              <span className="text-3xl">{goal.emoji}</span>
+              <span className="text-2xl">{g.emoji}</span>
               <div>
-                <p className="text-white font-semibold text-sm">{goal.label}</p>
-                <p className="text-gray-500 text-xs mt-1">{goal.desc}</p>
+                <p className="text-sm font-semibold text-surface-50">{g.label}</p>
+                <p className="text-xs text-surface-400 mt-0.5">{g.desc}</p>
               </div>
             </button>
           ))}
         </div>
       ),
-      valid: !!fitnessGoal,
     },
-    // BMI Result
     {
-      title: 'Your BMI Results',
-      icon: Activity,
-      content: bmiCategory ? (
-        <div className="text-center">
-          <motion.div
-            className="w-40 h-40 mx-auto rounded-full flex items-center justify-center mb-6 relative"
-            style={{ border: `4px solid ${bmiCategory.color}` }}
-            initial={{ scale: 0 }}
-            animate={{ scale: 1 }}
-            transition={{ type: 'spring', stiffness: 200, damping: 15 }}
-          >
-            <div>
-              <p className="text-4xl font-bold text-white">{bmi}</p>
-              <p className="text-sm text-gray-400">BMI</p>
+      title: 'Your biometric blueprint',
+      subtitle: 'Computed live from your profile inputs.',
+      icon: Zap,
+      valid: Boolean(biometrics),
+      content: biometrics ? (
+        <div className="space-y-5">
+          <div className="flex flex-col sm:flex-row items-center gap-6 p-5 rounded-xl bg-surface-950/80 border border-white/10">
+            <div
+              className="w-28 h-28 rounded-full flex flex-col items-center justify-center shrink-0"
+              style={{ border: `4px solid ${biometrics.bmiCategory.color}` }}
+            >
+              <span className="text-2xl font-bold text-surface-50 tabular-nums">{biometrics.bmi}</span>
+              <span className="text-[11px] text-surface-400">BMI</span>
             </div>
-            <motion.div
-              className="absolute inset-0 rounded-full"
-              style={{ border: `2px solid ${bmiCategory.color}` }}
-              animate={{ scale: [1, 1.1, 1], opacity: [0.5, 0, 0.5] }}
-              transition={{ duration: 2, repeat: Infinity }}
-            />
-          </motion.div>
-          <p className="text-xl font-semibold mb-2" style={{ color: bmiCategory.color }}>
-            {bmiCategory.label}
-          </p>
-          <p className="text-gray-400 text-sm max-w-md mx-auto">{bmiCategory.description}</p>
-          {fitnessGoal && (
-            <div className="mt-4 p-3 rounded-lg bg-rose-500/10 border border-rose-500/20">
-              <p className="text-rose-400 text-xs font-medium">
-                🎯 Goal: {fitnessGoals.find(g => g.value === fitnessGoal)?.label} — Your daily target will be adjusted accordingly
+            <div>
+              <p className="text-base font-bold" style={{ color: biometrics.bmiCategory.color }}>
+                {biometrics.bmiCategory.label}
+              </p>
+              <p className="text-xs text-surface-300 mt-1 leading-relaxed">
+                {biometrics.bmiCategory.description}
               </p>
             </div>
-          )}
+          </div>
+
+          <div className="grid grid-cols-3 gap-3 text-center">
+            <div className="rounded-xl bg-surface-900/90 border border-white/10 p-3.5">
+              <p className="text-[11px] text-surface-400">Resting BMR</p>
+              <p className="text-lg font-bold text-surface-50 tabular-nums mt-0.5">{biometrics.bmr}</p>
+              <p className="text-[10px] text-surface-500">kcal / day</p>
+            </div>
+            <div className="rounded-xl bg-surface-900/90 border border-white/10 p-3.5">
+              <p className="text-[11px] text-surface-400">Maintenance</p>
+              <p className="text-lg font-bold text-surface-50 tabular-nums mt-0.5">{biometrics.baseTdee}</p>
+              <p className="text-[10px] text-surface-500">kcal / day</p>
+            </div>
+            <div className="rounded-xl bg-brand-500/12 border border-brand-500/30 p-3.5">
+              <p className="text-[11px] text-brand-300">Daily Target</p>
+              <p className="text-lg font-bold text-surface-50 tabular-nums mt-0.5">{biometrics.dailyTargetCalories}</p>
+              <p className="text-[10px] text-brand-300">kcal / day</p>
+            </div>
+          </div>
         </div>
       ) : null,
-      valid: true,
     },
   ];
 
-  const currentStep = steps[step];
+  const current = steps[step];
+  const StepIcon = current.icon;
 
   return (
-    <div className="min-h-screen flex items-center justify-center relative overflow-hidden px-4">
-      <div className="orb orb-purple -top-20 -left-20" />
-      <div className="orb orb-cyan -bottom-20 -right-20" />
+    <div className="min-h-screen flex items-center justify-center relative overflow-hidden px-4 py-12 bg-grid-pattern">
+      <div className="bg-mesh bg-mesh-brand -top-32 -left-32" aria-hidden="true" />
+      <div className="bg-mesh bg-mesh-blue -bottom-32 -right-32" aria-hidden="true" />
 
       <div className="w-full max-w-lg relative z-10">
-        {/* Progress bar */}
-        <div className="mb-8">
-          <div className="flex items-center justify-between mb-2">
-            <p className="text-gray-500 text-xs">Step {step + 1} of {steps.length}</p>
-            <p className="text-gray-500 text-xs">{Math.round(((step + 1) / steps.length) * 100)}%</p>
+        <div className="mb-6">
+          <div className="flex items-center justify-between text-xs text-surface-400 mb-2 tabular-nums">
+            <span>Step {step + 1} of {steps.length}</span>
+            <span>{Math.round(((step + 1) / steps.length) * 100)}%</span>
           </div>
-          <div className="h-1.5 rounded-full bg-gray-800 overflow-hidden">
+          <div className="h-1.5 rounded-full bg-surface-800 overflow-hidden">
             <motion.div
-              className="h-full rounded-full bg-gradient-to-r from-rose-500 to-orange-500"
+              className="h-full rounded-full bg-gradient-to-r from-brand-500 to-teal-400"
               animate={{ width: `${((step + 1) / steps.length) * 100}%` }}
-              transition={{ duration: 0.3 }}
+              transition={{ duration: 0.25 }}
             />
           </div>
         </div>
@@ -345,48 +324,61 @@ export default function OnboardingPage() {
         <AnimatePresence mode="wait">
           <motion.div
             key={step}
-            initial={{ opacity: 0, x: 30 }}
+            initial={{ opacity: 0, x: 20 }}
             animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: -30 }}
-            transition={{ duration: 0.3 }}
+            exit={{ opacity: 0, x: -20 }}
+            transition={{ duration: 0.22 }}
+            className="card !p-7 sm:!p-8"
           >
-            <div className="card !p-8">
-              <div className="flex items-center gap-3 mb-6">
-                <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-rose-500/20 to-orange-500/20 flex items-center justify-center">
-                  <currentStep.icon className="w-5 h-5 text-rose-400" />
-                </div>
-                <h2 className="text-xl font-semibold text-white">{currentStep.title}</h2>
+            <div className="flex items-center gap-3 mb-2">
+              <div className="w-10 h-10 rounded-xl bg-brand-500/15 flex items-center justify-center">
+                <StepIcon className="w-5 h-5 text-brand-400" />
               </div>
+              <div>
+                <h1 className="text-lg font-bold text-surface-50">{current.title}</h1>
+                <p className="text-xs text-surface-400">{current.subtitle}</p>
+              </div>
+            </div>
 
-              {currentStep.content}
+            {errorMsg && (
+              <div className="mt-4 p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-sm flex items-center gap-2" role="alert">
+                <AlertCircle className="w-4 h-4 shrink-0" />
+                {errorMsg}
+              </div>
+            )}
 
-              <div className="flex items-center justify-between mt-8">
+            <div className="mt-6">{current.content}</div>
+
+            <div className="flex items-center justify-between mt-8 pt-5 border-t border-white/10">
+              <button
+                type="button"
+                onClick={() => setStep((s) => Math.max(0, s - 1))}
+                disabled={step === 0 || saving}
+                className="btn-secondary !py-2 !px-4 !text-sm disabled:opacity-35"
+              >
+                <ArrowLeft className="w-4 h-4" /> Back
+              </button>
+
+              {step < steps.length - 1 ? (
                 <button
-                  onClick={() => setStep(step - 1)}
-                  disabled={step === 0}
-                  className="btn-secondary !py-2 !px-4 !text-sm disabled:opacity-30 disabled:cursor-not-allowed"
+                  type="button"
+                  onClick={() => setStep((s) => s + 1)}
+                  disabled={!current.valid}
+                  className="btn-primary !py-2 !px-5 !text-sm disabled:opacity-35"
                 >
-                  <ArrowLeft className="w-4 h-4" /> Back
+                  Continue <ArrowRight className="w-4 h-4" />
                 </button>
-
-                {step < steps.length - 1 ? (
-                  <button
-                    onClick={() => setStep(step + 1)}
-                    disabled={!currentStep.valid}
-                    className="btn-primary !py-2 !px-6 !text-sm disabled:opacity-30 disabled:cursor-not-allowed"
-                  >
-                    Next <ArrowRight className="w-4 h-4" />
-                  </button>
-                ) : (
-                  <button
-                    onClick={handleFinish}
-                    disabled={loading}
-                    className="btn-primary !py-2 !px-6 !text-sm disabled:opacity-50"
-                  >
-                    {loading ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Start My Journey'} <ArrowRight className="w-4 h-4" />
-                  </button>
-                )}
-              </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleFinish}
+                  disabled={saving}
+                  className="btn-primary !py-2.5 !px-6 !text-sm disabled:opacity-50"
+                >
+                  {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Launch Dashboard'}
+                  {!saving && <ArrowRight className="w-4 h-4" />}
+                </button>
+              )}
             </div>
           </motion.div>
         </AnimatePresence>

@@ -8,24 +8,25 @@ import { supabase } from '@/lib/supabase';
 
 export default function AuthCallbackPage() {
   const router = useRouter();
-  const [status, setStatus] = useState('Signing you in...');
+  const [status, setStatus] = useState('Verifying your session...');
 
   useEffect(() => {
-    const handleCallback = async () => {
+    const completeAuth = async () => {
       try {
-        // Supabase client auto-detects the hash fragment and sets the session
-        const { data: { session }, error } = await supabase.auth.getSession();
+        const {
+          data: { session },
+          error,
+        } = await supabase.auth.getSession();
 
         if (error || !session) {
-          setStatus('Authentication failed. Redirecting...');
-          setTimeout(() => router.push('/login'), 2000);
+          setStatus('Authentication could not be verified. Redirecting...');
+          setTimeout(() => router.replace('/login'), 1800);
           return;
         }
 
         const user = session.user;
-        setStatus('Setting up your profile...');
+        setStatus('Loading your biometric profile...');
 
-        // Check if profile exists
         const { data: profile } = await supabase
           .from('profiles')
           .select('height')
@@ -33,23 +34,21 @@ export default function AuthCallbackPage() {
           .single();
 
         if (profile?.height) {
-          setStatus('Welcome back! Redirecting...');
-          router.push('/dashboard');
+          setStatus('Ready. Opening dashboard...');
+          router.replace('/dashboard');
           return;
         }
 
-        // Check if profile record exists at all
-        const { data: existingProfile } = await supabase
+        const { data: existing } = await supabase
           .from('profiles')
           .select('id')
           .eq('user_id', user.id)
           .single();
 
-        if (!existingProfile) {
-          // Create profile for new Google users
+        if (!existing) {
           await supabase.from('profiles').insert({
             user_id: user.id,
-            name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'User',
+            name: user.user_metadata?.full_name || user.email?.split('@')[0] || 'Athlete',
             streak_count: 0,
             xp: 0,
             level: 1,
@@ -58,29 +57,29 @@ export default function AuthCallbackPage() {
           });
         }
 
-        setStatus('Almost there...');
-        router.push('/onboarding');
+        setStatus('Almost ready...');
+        router.replace('/onboarding');
       } catch {
-        setStatus('Something went wrong. Redirecting...');
-        setTimeout(() => router.push('/login'), 2000);
+        setStatus('Something went wrong. Redirecting to login...');
+        setTimeout(() => router.replace('/login'), 1800);
       }
     };
 
-    handleCallback();
+    completeAuth();
   }, [router]);
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-[#020617]">
+    <div className="min-h-screen flex items-center justify-center bg-grid-pattern px-4">
       <motion.div
-        className="flex flex-col items-center"
-        initial={{ opacity: 0 }}
-        animate={{ opacity: 1 }}
+        className="card !p-8 flex flex-col items-center max-w-sm w-full text-center"
+        initial={{ opacity: 0, scale: 0.96 }}
+        animate={{ opacity: 1, scale: 1 }}
       >
-        <div className="w-16 h-16 rounded-2xl bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center mb-6">
-          <Zap className="w-8 h-8 text-white" />
+        <div className="w-14 h-14 rounded-2xl bg-brand-500 flex items-center justify-center mb-5 shadow-lg shadow-brand-500/25">
+          <Zap className="w-7 h-7 text-white" />
         </div>
-        <Loader2 className="w-6 h-6 animate-spin text-rose-400 mb-4" />
-        <p className="text-gray-400 text-sm">{status}</p>
+        <Loader2 className="w-5 h-5 animate-spin text-brand-400 mb-3" />
+        <p className="text-sm text-surface-200 font-medium">{status}</p>
       </motion.div>
     </div>
   );

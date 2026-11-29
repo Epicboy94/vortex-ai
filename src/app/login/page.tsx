@@ -1,176 +1,160 @@
 'use client';
 
-import { useState } from 'react';
+import { useState, FormEvent } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
-import { motion } from 'framer-motion';
-import { Zap, Mail, Lock, Eye, EyeOff, Loader2 } from 'lucide-react';
+import { Mail, Lock, Eye, EyeOff, Loader2, AlertCircle } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
+import AuthShell, { GoogleMark } from '@/components/auth/AuthShell';
 
 export default function LoginPage() {
   const router = useRouter();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
-  const [loading, setLoading] = useState(false);
-  const [googleLoading, setGoogleLoading] = useState(false);
-  const [error, setError] = useState('');
+  const [passwordVisible, setPasswordVisible] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [googlePending, setGooglePending] = useState(false);
+  const [errorMessage, setErrorMessage] = useState('');
 
-  const handleLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setLoading(true);
-    setError('');
+  async function handleSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setSubmitting(true);
+    setErrorMessage('');
 
-    const { error } = await supabase.auth.signInWithPassword({ email, password });
+    const { error } = await supabase.auth.signInWithPassword({
+      email: email.trim(),
+      password,
+    });
 
     if (error) {
-      setError(error.message);
-      setLoading(false);
+      setErrorMessage(error.message);
+      setSubmitting(false);
       return;
     }
 
-    // Check if user has completed onboarding
-    const { data: { user } } = await supabase.auth.getUser();
-    if (user) {
-      const { data: profile } = await supabase
-        .from('profiles')
-        .select('height')
-        .eq('user_id', user.id)
-        .single();
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
 
-      if (profile?.height) {
-        router.push('/dashboard');
-      } else {
-        router.push('/onboarding');
-      }
+    if (!user) {
+      setSubmitting(false);
+      return;
     }
-  };
 
-  const handleGoogleLogin = async () => {
-    setGoogleLoading(true);
-    setError('');
+    const { data: profile } = await supabase
+      .from('profiles')
+      .select('height')
+      .eq('user_id', user.id)
+      .single();
+
+    router.push(profile?.height ? '/dashboard' : '/onboarding');
+  }
+
+  async function handleGoogleLogin() {
+    setGooglePending(true);
+    setErrorMessage('');
+
     const { error } = await supabase.auth.signInWithOAuth({
       provider: 'google',
-      options: {
-        redirectTo: `${window.location.origin}/auth/callback`,
-      },
+      options: { redirectTo: `${window.location.origin}/auth/callback` },
     });
+
     if (error) {
-      setError(error.message);
-      setGoogleLoading(false);
+      setErrorMessage(error.message);
+      setGooglePending(false);
     }
-  };
+  }
 
   return (
-    <div className="min-h-screen flex items-center justify-center relative overflow-hidden px-4">
-      <div className="orb orb-purple -top-20 -left-20" />
-      <div className="orb orb-cyan -bottom-20 -right-20" />
-
-      <motion.div
-        className="w-full max-w-md"
-        initial={{ opacity: 0, y: 30 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.6 }}
-      >
-        <div className="card !p-8">
-          {/* Logo */}
-          <div className="flex items-center justify-center gap-2 mb-8">
-            <div className="w-10 h-10 rounded-xl bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center">
-              <Zap className="w-5 h-5 text-white" />
-            </div>
-            <span className="text-2xl font-bold gradient-text">Vortex AI</span>
-          </div>
-
-          <h2 className="text-xl font-semibold text-white text-center mb-2">Welcome Back</h2>
-          <p className="text-gray-500 text-sm text-center mb-6">Login to continue your fitness journey</p>
-
-          {error && (
-            <div className="mb-4 p-3 rounded-lg bg-red-500/10 border border-red-500/30 text-red-400 text-sm">
-              {error}
-            </div>
-          )}
-
-          {/* Google Sign-In */}
-          <button
-            onClick={handleGoogleLogin}
-            disabled={googleLoading}
-            className="w-full flex items-center justify-center gap-3 py-3 px-4 rounded-xl bg-white/5 border border-white/10 text-white font-medium text-sm hover:bg-white/10 hover:border-white/20 transition-all disabled:opacity-50 disabled:cursor-not-allowed mb-6"
-          >
-            {googleLoading ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
-            ) : (
-              <svg className="w-5 h-5" viewBox="0 0 24 24">
-                <path fill="#4285F4" d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92a5.06 5.06 0 0 1-2.2 3.32v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.1z" />
-                <path fill="#34A853" d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z" />
-                <path fill="#FBBC05" d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z" />
-                <path fill="#EA4335" d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z" />
-              </svg>
-            )}
-            Continue with Google
-          </button>
-
-          {/* Divider */}
-          <div className="flex items-center gap-3 mb-6">
-            <div className="flex-1 h-px bg-gray-800" />
-            <span className="text-gray-600 text-xs uppercase tracking-wider">or</span>
-            <div className="flex-1 h-px bg-gray-800" />
-          </div>
-
-          <form onSubmit={handleLogin} className="space-y-5">
-            <div>
-              <label className="block text-gray-400 text-sm mb-2">Email</label>
-              <div className="relative">
-                <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                <input
-                  type="email"
-                  value={email}
-                  onChange={(e) => setEmail(e.target.value)}
-                  className="input-field !pl-10"
-                  placeholder="you@example.com"
-                  required
-                />
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-gray-400 text-sm mb-2">Password</label>
-              <div className="relative">
-                <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-gray-500" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  value={password}
-                  onChange={(e) => setPassword(e.target.value)}
-                  className="input-field !pl-10 !pr-10"
-                  placeholder="••••••••"
-                  required
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowPassword(!showPassword)}
-                  className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-300"
-                >
-                  {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-            </div>
-
-            <button
-              type="submit"
-              disabled={loading}
-              className="btn-primary w-full justify-center !py-3 disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {loading ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Sign In'}
-            </button>
-          </form>
-
-          <p className="text-center text-gray-500 text-sm mt-6">
-            Don&apos;t have an account?{' '}
-            <Link href="/signup" className="text-rose-400 hover:text-rose-300 font-medium">
-              Sign Up
-            </Link>
-          </p>
+    <AuthShell title="Welcome back" subtitle="Sign in to open your fitness workspace">
+      {errorMessage && (
+        <div
+          className="mb-4 p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-sm flex items-start gap-2"
+          role="alert"
+        >
+          <AlertCircle className="w-4 h-4 mt-0.5 shrink-0" />
+          <span>{errorMessage}</span>
         </div>
-      </motion.div>
-    </div>
+      )}
+
+      <button
+        type="button"
+        onClick={handleGoogleLogin}
+        disabled={googlePending || submitting}
+        className="w-full flex items-center justify-center gap-3 py-2.5 px-4 rounded-lg bg-surface-900 border border-white/12 text-surface-100 font-medium text-sm hover:bg-white/5 hover:border-white/25 transition-colors disabled:opacity-50 mb-5"
+      >
+        {googlePending ? <Loader2 className="w-4 h-4 animate-spin" /> : <GoogleMark />}
+        Continue with Google
+      </button>
+
+      <div className="flex items-center gap-3 mb-5">
+        <div className="flex-1 h-px bg-white/10" />
+        <span className="text-surface-500 text-xs uppercase tracking-wider">or</span>
+        <div className="flex-1 h-px bg-white/10" />
+      </div>
+
+      <form onSubmit={handleSubmit} className="space-y-4">
+        <div>
+          <label htmlFor="login-email" className="block text-sm font-medium text-surface-200 mb-1.5">
+            Email
+          </label>
+          <div className="relative">
+            <Mail className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-surface-400" aria-hidden="true" />
+            <input
+              id="login-email"
+              type="email"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              className="input-field !pl-10"
+              placeholder="you@example.com"
+              autoComplete="email"
+              required
+            />
+          </div>
+        </div>
+
+        <div>
+          <label htmlFor="login-password" className="block text-sm font-medium text-surface-200 mb-1.5">
+            Password
+          </label>
+          <div className="relative">
+            <Lock className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-surface-400" aria-hidden="true" />
+            <input
+              id="login-password"
+              type={passwordVisible ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              className="input-field !pl-10 !pr-10"
+              placeholder="Enter your password"
+              autoComplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              onClick={() => setPasswordVisible((prev) => !prev)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-surface-400 hover:text-surface-200 transition-colors"
+              aria-label={passwordVisible ? 'Hide password' : 'Show password'}
+            >
+              {passwordVisible ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+            </button>
+          </div>
+        </div>
+
+        <button
+          type="submit"
+          disabled={submitting || googlePending}
+          className="btn-primary w-full !py-3 disabled:opacity-50"
+        >
+          {submitting ? <Loader2 className="w-5 h-5 animate-spin" /> : 'Sign in'}
+        </button>
+      </form>
+
+      <p className="text-center text-sm text-surface-400 mt-6">
+        New to Vortex AI?{' '}
+        <Link href="/signup" className="text-brand-400 hover:text-brand-300 font-medium">
+          Create an account
+        </Link>
+      </p>
+    </AuthShell>
   );
 }
