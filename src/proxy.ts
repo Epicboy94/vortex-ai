@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 
 /**
- * Next.js 16 Request Proxy — attaches strict baseline security headers
+ * Next.js 16 Request Proxy: attaches strict baseline security headers
  * to every document and API response without relying on mutable module globals.
  */
 export function proxy() {

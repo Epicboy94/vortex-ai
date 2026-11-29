@@ -117,7 +117,7 @@ function clampFloat(
   return Math.round(clamped * 10) / 10;
 }
 
-// ── Route input validators ───────────────────────────────────────────────────
+// Route input validators
 
 export function validateFoodPayload(body: Record<string, unknown>): { food: string } {
   const food = cleanText(body.food, 500);
@@ -250,7 +250,7 @@ export function validateEmailAddress(raw: unknown): string {
   return email;
 }
 
-// ── Defensive LLM output sanitizers ──────────────────────────────────────────
+// Defensive LLM output sanitizers
 
 export interface SanitizedFoodItem {
   name: string;
