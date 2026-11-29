@@ -1,10 +1,15 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import { motion } from 'framer-motion';
-import { Dumbbell, Loader2, CheckCircle2, RefreshCw, Timer, Flame, Zap } from 'lucide-react';
+import {
+  Dumbbell, Loader2, CheckCircle2, RefreshCw, Timer,
+  Flame, Zap, AlertCircle, Trophy,
+} from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { awardXP, XP_REWARDS } from '@/lib/xp';
+import { authedRequest, ApiError } from '@/lib/data/client-api';
+import { calculateTargetBurn, getLocalDayBoundsISO } from '@/lib/fitness/metrics';
 
 interface Exercise {
   name: string;
@@ -14,39 +19,57 @@ interface Exercise {
   intensity: string;
 }
 
+const INTENSITY_STYLE: Record<string, { color: string; bg: string }> = {
+  Low: { color: '#2dd4bf', bg: 'rgba(45, 212, 191, 0.14)' },
+  Medium: { color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.14)' },
+  High: { color: '#fb7150', bg: 'rgba(251, 113, 80, 0.14)' },
+  Extreme: { color: '#ef4444', bg: 'rgba(239, 68, 68, 0.14)' },
+};
+
 export default function TrainingPage() {
   const [exercises, setExercises] = useState<Exercise[]>([]);
-  const [loading, setLoading] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [todayCalories, setTodayCalories] = useState(0);
   const [targetBurn, setTargetBurn] = useState(0);
   const [completed, setCompleted] = useState<Set<number>>(new Set());
-  const [totalBurned, setTotalBurned] = useState(0);
+  const [workoutSaved, setWorkoutSaved] = useState(false);
 
-  useEffect(() => {
-    loadCalories();
-  }, []);
-
-  const loadCalories = async () => {
-    const { data: { user } } = await supabase.auth.getUser();
+  const loadCalories = useCallback(async () => {
+    const {
+      data: { user },
+    } = await supabase.auth.getUser();
     if (!user) return;
 
-    const today = new Date().toISOString().split('T')[0];
+    const { startISO, endISO } = getLocalDayBoundsISO();
     const { data } = await supabase
       .from('food_logs')
       .select('calories')
       .eq('user_id', user.id)
-      .gte('logged_at', today + 'T00:00:00')
-      .lte('logged_at', today + 'T23:59:59');
+      .gte('logged_at', startISO)
+      .lte('logged_at', endISO);
 
-    const total = (data || []).reduce((s: number, l: { calories: number }) => s + (l.calories || 0), 0);
+    const total = (data || []).reduce(
+      (sum: number, row: { calories: number }) => sum + (row.calories || 0),
+      0
+    );
     setTodayCalories(total);
-    setTargetBurn(Math.round(total * 0.5));
-  };
+    setTargetBurn(calculateTargetBurn(total));
+  }, []);
 
-  const generateExercises = async () => {
-    setLoading(true);
+  useEffect(() => {
+    loadCalories();
+  }, [loadCalories]);
+
+  async function generateExercises() {
+    setGenerating(true);
+    setErrorMsg('');
+    setWorkoutSaved(false);
+
     try {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) return;
 
       const { data: profile } = await supabase
@@ -55,149 +78,189 @@ export default function TrainingPage() {
         .eq('user_id', user.id)
         .single();
 
-      const res = await fetch('/api/ai/exercises', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          targetBurn: targetBurn || 500,
+      const data = await authedRequest<{ exercises: Exercise[] }>('/api/ai/exercises', {
+        body: {
+          targetBurn: targetBurn || 400,
           profile: profile || {},
-        }),
+        },
       });
-      const data = await res.json();
+
       setExercises(data.exercises || []);
       setCompleted(new Set());
-      setTotalBurned(0);
-    } catch {
-      console.error('Failed to generate exercises');
+    } catch (err) {
+      setErrorMsg(
+        err instanceof ApiError
+          ? err.message
+          : 'Could not generate a workout right now. Please try again.'
+      );
     } finally {
-      setLoading(false);
+      setGenerating(false);
     }
-  };
+  }
 
-  const handleComplete = async (idx: number) => {
-    const newCompleted = new Set(completed);
-    newCompleted.add(idx);
-    setCompleted(newCompleted);
+  async function handleComplete(idx: number) {
+    if (completed.has(idx)) return;
 
-    const burned = exercises
-      .filter((_, i) => newCompleted.has(i))
-      .reduce((s, e) => s + e.calories_burn, 0);
-    setTotalBurned(burned);
+    const nextCompleted = new Set(completed);
+    nextCompleted.add(idx);
+    setCompleted(nextCompleted);
 
-    // If all completed, save workout
-    if (newCompleted.size === exercises.length) {
-      const { data: { user } } = await supabase.auth.getUser();
+    if (nextCompleted.size === exercises.length && !workoutSaved) {
+      setWorkoutSaved(true);
+      const totalBurned = exercises.reduce((sum, ex) => sum + ex.calories_burn, 0);
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (user) {
         await supabase.from('workouts').insert({
           user_id: user.id,
-          exercises: exercises,
-          total_burn: burned,
+          exercises,
+          total_burn: totalBurned,
           completed_at: new Date().toISOString(),
         });
-
-        // Award XP for completing workout
         await awardXP(user.id, XP_REWARDS.COMPLETE_WORKOUT);
       }
     }
-  };
+  }
 
-  const intensityColor: Record<string, string> = {
-    Low: '#34d399',
-    Medium: '#fbbf24',
-    High: '#f97316',
-    Extreme: '#ef4444',
-  };
+  const burnedSoFar = exercises
+    .filter((_, idx) => completed.has(idx))
+    .reduce((sum, ex) => sum + ex.calories_burn, 0);
 
   return (
     <div className="max-w-3xl mx-auto space-y-6">
       <div>
-        <h2 className="text-2xl font-bold text-white mb-1">Training</h2>
-        <p className="text-gray-500 text-sm">AI generates a workout based on your calorie intake — burn 50% of what you eat.</p>
+        <h1 className="text-2xl font-bold text-surface-50 mb-1">Training</h1>
+        <p className="text-sm text-surface-400">
+          Workouts are calibrated to burn 50% of today&apos;s logged intake.
+        </p>
       </div>
 
-      {/* Stats */}
       <div className="grid grid-cols-3 gap-4">
-        <motion.div className="card text-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }}>
-          <Flame className="w-5 h-5 text-orange-400 mx-auto mb-2" />
-          <p className="text-xl font-bold text-white">{todayCalories}</p>
-          <p className="text-gray-500 text-xs">Calories In</p>
-        </motion.div>
-        <motion.div className="card text-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.1 }}>
-          <Zap className="w-5 h-5 text-purple-400 mx-auto mb-2" />
-          <p className="text-xl font-bold gradient-text">{targetBurn}</p>
-          <p className="text-gray-500 text-xs">Target Burn</p>
-        </motion.div>
-        <motion.div className="card text-center" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 0.2 }}>
-          <CheckCircle2 className="w-5 h-5 text-green-400 mx-auto mb-2" />
-          <p className="text-xl font-bold text-green-400">{totalBurned}</p>
-          <p className="text-gray-500 text-xs">Burned</p>
-        </motion.div>
+        <div className="card text-center">
+          <Flame className="w-4 h-4 text-brand-400 mx-auto mb-2" />
+          <p className="text-xl font-bold text-surface-50 tabular-nums">{todayCalories}</p>
+          <p className="text-xs text-surface-400">Calories In</p>
+        </div>
+        <div className="card text-center">
+          <Zap className="w-4 h-4 text-amber-400 mx-auto mb-2" />
+          <p className="text-xl font-bold gradient-text tabular-nums">{targetBurn || 400}</p>
+          <p className="text-xs text-surface-400">Target Burn</p>
+        </div>
+        <div className="card text-center">
+          <CheckCircle2 className="w-4 h-4 text-teal-400 mx-auto mb-2" />
+          <p className="text-xl font-bold text-teal-400 tabular-nums">{burnedSoFar}</p>
+          <p className="text-xs text-surface-400">Burned</p>
+        </div>
       </div>
 
-      {/* Generate button */}
+      {errorMsg && (
+        <div className="p-3 rounded-lg bg-danger/10 border border-danger/25 text-danger text-sm flex items-center gap-2" role="alert">
+          <AlertCircle className="w-4 h-4 shrink-0" />
+          <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {workoutSaved && (
+        <motion.div
+          initial={{ opacity: 0, y: -8 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="p-4 rounded-xl bg-teal-500/12 border border-teal-400/30 flex items-center gap-3 text-sm text-teal-300 font-medium"
+        >
+          <Trophy className="w-5 h-5 shrink-0" />
+          <span>Session complete! {burnedSoFar} kcal logged and +50 XP awarded.</span>
+        </motion.div>
+      )}
+
       <button
+        type="button"
         onClick={generateExercises}
-        disabled={loading}
-        className="btn-primary w-full justify-center !py-3"
+        disabled={generating}
+        className="btn-primary w-full !py-3 disabled:opacity-50"
       >
-        {loading ? (
-          <><Loader2 className="w-5 h-5 animate-spin" /> Generating Workout...</>
+        {generating ? (
+          <>
+            <Loader2 className="w-5 h-5 animate-spin" /> Designing workout...
+          </>
         ) : exercises.length > 0 ? (
-          <><RefreshCw className="w-5 h-5" /> Regenerate Workout</>
+          <>
+            <RefreshCw className="w-4 h-4" /> Regenerate Workout
+          </>
         ) : (
-          <><Dumbbell className="w-5 h-5" /> Generate AI Workout</>
+          <>
+            <Dumbbell className="w-4 h-4" /> Generate Adaptive Workout
+          </>
         )}
       </button>
 
-      {/* Exercises */}
-      <div className="space-y-4">
-        {exercises.map((ex, i) => (
-          <motion.div
-            key={i}
-            className={`card !p-5 ${completed.has(i) ? 'border-green-500/30 bg-green-500/5' : ''}`}
-            initial={{ opacity: 0, y: 20 }}
-            animate={{ opacity: 1, y: 0 }}
-            transition={{ delay: i * 0.1 }}
-          >
-            <div className="flex items-start justify-between">
-              <div className="flex-1">
-                <div className="flex items-center gap-2 mb-2">
-                  <h3 className="text-white font-semibold">{ex.name}</h3>
-                  <span
-                    className="text-xs px-2 py-0.5 rounded-full"
-                    style={{
-                      color: intensityColor[ex.intensity] || '#9ca3af',
-                      backgroundColor: `${intensityColor[ex.intensity] || '#9ca3af'}20`,
-                    }}
-                  >
-                    {ex.intensity}
-                  </span>
-                </div>
-                <p className="text-gray-400 text-sm leading-relaxed mb-3">{ex.instructions}</p>
-                <div className="flex gap-4 text-xs text-gray-500">
-                  <span className="flex items-center gap-1"><Timer className="w-3 h-3" /> {ex.duration}</span>
-                  <span className="flex items-center gap-1"><Flame className="w-3 h-3" /> {ex.calories_burn} kcal</span>
-                </div>
-              </div>
-              <button
-                onClick={() => handleComplete(i)}
-                disabled={completed.has(i)}
-                className={`flex-shrink-0 w-10 h-10 rounded-xl flex items-center justify-center transition-all ${
-                  completed.has(i)
-                    ? 'bg-green-500/20 text-green-400'
-                    : 'bg-gray-800 text-gray-500 hover:bg-purple-500/20 hover:text-purple-400'
-                }`}
-              >
-                <CheckCircle2 className="w-5 h-5" />
-              </button>
-            </div>
-          </motion.div>
-        ))}
+      {generating && exercises.length === 0 && (
+        <div className="space-y-3" aria-busy="true">
+          {[1, 2, 3, 4].map((n) => (
+            <div key={n} className="h-24 rounded-xl bg-surface-800/80 animate-pulse" />
+          ))}
+        </div>
+      )}
 
-        {exercises.length === 0 && !loading && (
-          <div className="text-center py-16">
-            <Dumbbell className="w-16 h-16 text-gray-700 mx-auto mb-4" />
-            <p className="text-gray-500 text-sm">Log some food first, then generate your workout!</p>
+      <div className="space-y-3">
+        {exercises.map((ex, i) => {
+          const isDone = completed.has(i);
+          const badge = INTENSITY_STYLE[ex.intensity] ?? INTENSITY_STYLE.Medium;
+
+          return (
+            <motion.div
+              key={`${ex.name}-${i}`}
+              className={`card !p-5 ${isDone ? '!border-teal-400/40 !bg-teal-500/5' : ''}`}
+              initial={{ opacity: 0, y: 12 }}
+              animate={{ opacity: 1, y: 0 }}
+              transition={{ delay: i * 0.06 }}
+            >
+              <div className="flex items-start justify-between gap-4">
+                <div className="flex-1">
+                  <div className="flex flex-wrap items-center gap-2 mb-1.5">
+                    <h2 className="text-base font-semibold text-surface-50">{ex.name}</h2>
+                    <span
+                      className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
+                      style={{ color: badge.color, backgroundColor: badge.bg }}
+                    >
+                      {ex.intensity}
+                    </span>
+                  </div>
+                  <p className="text-sm text-surface-300 leading-relaxed mb-3">{ex.instructions}</p>
+                  <div className="flex gap-4 text-xs font-mono text-surface-400 tabular-nums">
+                    <span className="flex items-center gap-1">
+                      <Timer className="w-3.5 h-3.5" /> {ex.duration}
+                    </span>
+                    <span className="flex items-center gap-1">
+                      <Flame className="w-3.5 h-3.5" /> {ex.calories_burn} kcal
+                    </span>
+                  </div>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => handleComplete(i)}
+                  disabled={isDone}
+                  aria-label={isDone ? `${ex.name} completed` : `Mark ${ex.name} complete`}
+                  className={`shrink-0 w-10 h-10 rounded-xl flex items-center justify-center transition-colors ${
+                    isDone
+                      ? 'bg-teal-500/20 text-teal-300'
+                      : 'bg-surface-900 border border-white/10 text-surface-400 hover:border-brand-500/40 hover:text-brand-300'
+                  }`}
+                >
+                  <CheckCircle2 className="w-5 h-5" />
+                </button>
+              </div>
+            </motion.div>
+          );
+        })}
+
+        {exercises.length === 0 && !generating && (
+          <div className="card text-center py-14">
+            <Dumbbell className="w-12 h-12 text-surface-500 mx-auto mb-3" />
+            <p className="text-sm font-medium text-surface-200">No active workout generated yet</p>
+            <p className="text-xs text-surface-400 mt-1">
+              Log your meals first or tap Generate Adaptive Workout above to start.
+            </p>
           </div>
         )}
       </div>

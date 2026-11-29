@@ -3,17 +3,17 @@
 import { useState, useEffect, ReactNode } from 'react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
-import { motion } from 'framer-motion';
+import { motion, AnimatePresence } from 'framer-motion';
 import {
   Zap, LayoutDashboard, UtensilsCrossed, Dumbbell,
-  Brain, ChefHat, Settings, LogOut, Menu, X, Flame, Trophy, Crown, Star
+  Brain, ChefHat, Settings, LogOut, Menu, X, Flame, Trophy, Crown, Star,
 } from 'lucide-react';
 import { supabase } from '@/lib/supabase';
 import { checkAndUpdateStreak, getStreakMilestone } from '@/lib/streak';
-import { claimDailyLoginXP, getLevelFromXP, BADGES } from '@/lib/xp';
+import { claimDailyLoginXP, getLevelFromXP, getXPForNextLevel, BADGES } from '@/lib/xp';
 
 const navItems = [
-  { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { href: '/dashboard', label: 'Overview', icon: LayoutDashboard },
   { href: '/dashboard/food-log', label: 'Food Log', icon: UtensilsCrossed },
   { href: '/dashboard/training', label: 'Training', icon: Dumbbell },
   { href: '/dashboard/coach', label: 'AI Coach', icon: Brain },
@@ -25,20 +25,27 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const router = useRouter();
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [userName, setUserName] = useState('');
+  const [userName, setUserName] = useState('Athlete');
   const [streak, setStreak] = useState(0);
   const [xp, setXP] = useState(0);
   const [level, setLevel] = useState(1);
   const [isPro, setIsPro] = useState(false);
-  const [milestone, setMilestone] = useState<string | null>(null);
-  const [xpToast, setXPToast] = useState<string | null>(null);
-  const [badgeToast, setBadgeToast] = useState<string | null>(null);
+  const [toasts, setToasts] = useState<Array<{ id: string; text: string; tone: 'brand' | 'amber' | 'teal' }>>([]);
+
+  function pushToast(id: string, text: string, tone: 'brand' | 'amber' | 'teal', durationMs = 4200) {
+    setToasts((prev) => [...prev.filter((t) => t.id !== id), { id, text, tone }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, durationMs);
+  }
 
   useEffect(() => {
     const init = async () => {
-      const { data: { user } } = await supabase.auth.getUser();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
       if (!user) {
-        router.push('/login');
+        router.replace('/login');
         return;
       }
 
@@ -49,34 +56,29 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
         .single();
 
       if (profile) {
-        setUserName(profile.name || user.email?.split('@')[0] || 'User');
+        setUserName(profile.name || user.email?.split('@')[0] || 'Athlete');
         setXP(profile.xp || 0);
         setLevel(profile.level || getLevelFromXP(profile.xp || 0));
-        setIsPro(profile.is_pro || false);
+        setIsPro(Boolean(profile.is_pro));
       }
 
-      // Streak
       const streakResult = await checkAndUpdateStreak(user.id);
       setStreak(streakResult.streak);
       if (streakResult.isNewDay) {
-        const m = getStreakMilestone(streakResult.streak);
-        setMilestone(m);
-        if (m) setTimeout(() => setMilestone(null), 5000);
+        const milestoneMsg = getStreakMilestone(streakResult.streak);
+        if (milestoneMsg) pushToast('milestone', milestoneMsg, 'teal', 5000);
       }
 
-      // Daily login XP
       const xpResult = await claimDailyLoginXP(user.id);
       if (xpResult.awarded) {
         setXP(xpResult.newXP);
         setLevel(getLevelFromXP(xpResult.newXP));
-        setXPToast('+25 XP Daily Login');
-        setTimeout(() => setXPToast(null), 3000);
+        pushToast('daily-xp', '+25 XP Daily Check-in', 'amber', 3500);
 
         if (xpResult.newBadges.length > 0) {
-          const badge = BADGES.find(b => b.id === xpResult.newBadges[0]);
+          const badge = BADGES.find((b) => b.id === xpResult.newBadges[0]);
           if (badge) {
-            setBadgeToast(`${badge.emoji} Badge Unlocked: ${badge.name}!`);
-            setTimeout(() => setBadgeToast(null), 5000);
+            pushToast('badge', `${badge.emoji} Badge Unlocked: ${badge.name}`, 'brand', 5000);
           }
         }
       }
@@ -84,189 +86,225 @@ export default function DashboardLayout({ children }: { children: ReactNode }) {
     init();
   }, [router]);
 
+  useEffect(() => {
+    if (!sidebarOpen) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setSidebarOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [sidebarOpen]);
+
   const handleLogout = async () => {
     await supabase.auth.signOut();
-    router.push('/');
+    router.replace('/');
   };
 
-  return (
-    <div className="min-h-screen flex bg-[#020617]">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 flex-col fixed inset-y-0 z-40">
-        <div className="flex flex-col flex-1 glass border-r border-gray-800 p-4">
-          {/* Logo */}
-          <Link href="/dashboard" className="flex items-center gap-2 mb-8 px-2">
-            <div className="w-9 h-9 rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center">
-              <Zap className="w-5 h-5 text-white" />
-            </div>
-            <span className="text-xl font-bold gradient-text">Vortex AI</span>
+  const levelProgress = getXPForNextLevel(xp);
+
+  const renderNavLinks = (closeDrawer?: boolean) => (
+    <nav className="flex-1 space-y-1" aria-label="Workspace navigation">
+      {navItems.map((item) => {
+        const active = pathname === item.href;
+        return (
+          <Link
+            key={item.href}
+            href={item.href}
+            onClick={closeDrawer ? () => setSidebarOpen(false) : undefined}
+            className={`sidebar-link relative ${active ? 'active' : ''}`}
+          >
+            <item.icon className="w-4 h-4 shrink-0" />
+            <span>{item.label}</span>
+            {item.href === '/dashboard/xp' && (
+              <span className="ml-auto text-[11px] font-mono font-bold text-amber-400 tabular-nums">
+                {xp}
+              </span>
+            )}
           </Link>
+        );
+      })}
+    </nav>
+  );
 
-          {/* Nav links */}
-          <nav className="flex-1 space-y-1">
-            {navItems.map((item) => (
-              <Link
-                key={item.href}
-                href={item.href}
-                className={`sidebar-link ${pathname === item.href ? 'active' : ''}`}
-              >
-                <item.icon className="w-5 h-5" />
-                {item.label}
-                {item.label === 'XP & Rewards' && (
-                  <span className="ml-auto text-xs font-bold text-amber-400">{xp}</span>
-                )}
-              </Link>
-            ))}
-          </nav>
-
-          {/* Upgrade for free users */}
-          {!isPro && (
-            <div className="mb-3 p-3 rounded-xl bg-gradient-to-br from-amber-500/10 to-rose-500/10 border border-amber-500/20">
-              <div className="flex items-center gap-2 mb-1">
-                <Crown className="w-4 h-4 text-amber-400" />
-                <span className="text-amber-400 text-xs font-bold">Upgrade to Pro</span>
-              </div>
-              <p className="text-gray-500 text-[10px] leading-relaxed">Earn 2,000 XP or subscribe for ₹50/mo</p>
-            </div>
-          )}
-
-          {/* Bottom */}
-          <div className="border-t border-gray-800 pt-4 mt-4 space-y-1">
-            <Link href="/dashboard/settings" className={`sidebar-link ${pathname === '/dashboard/settings' ? 'active' : ''}`}>
-              <Settings className="w-5 h-5" /> Settings
-            </Link>
-            <button onClick={handleLogout} className="sidebar-link w-full text-red-400 hover:text-red-300 hover:bg-red-500/10">
-              <LogOut className="w-5 h-5" /> Logout
-            </button>
+  return (
+    <div className="min-h-screen flex bg-[#090d16]">
+      <aside className="hidden lg:flex lg:w-64 flex-col fixed inset-y-0 z-40 border-r border-white/10 bg-surface-950/90 backdrop-blur-xl p-4">
+        <Link href="/dashboard" className="flex items-center gap-2.5 mb-7 px-2">
+          <div className="w-8 h-8 rounded-lg bg-brand-500 flex items-center justify-center shadow-sm shadow-brand-500/30">
+            <Zap className="w-4 h-4 text-white" />
           </div>
+          <span className="text-lg font-bold text-surface-50">
+            Vortex<span className="text-brand-400">AI</span>
+          </span>
+        </Link>
+
+        {renderNavLinks(false)}
+
+        <div className="my-4 p-3 rounded-xl bg-surface-900 border border-white/8">
+          <div className="flex items-center justify-between text-xs mb-1.5">
+            <span className="font-semibold text-surface-100">Level {level}</span>
+            <span className="font-mono text-surface-400 tabular-nums">
+              {levelProgress.current}/{levelProgress.needed} XP
+            </span>
+          </div>
+          <div className="h-1.5 rounded-full bg-surface-700 overflow-hidden">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-brand-500 to-amber-400 transition-all duration-500"
+              style={{ width: `${Math.min(100, levelProgress.progress)}%` }}
+            />
+          </div>
+          {!isPro && (
+            <p className="text-[11px] text-surface-400 mt-2 flex items-center gap-1">
+              <Crown className="w-3 h-3 text-amber-400 shrink-0" />
+              <span>{Math.max(0, 2000 - xp).toLocaleString()} XP to free Pro</span>
+            </p>
+          )}
+        </div>
+
+        <div className="border-t border-white/10 pt-3 space-y-1">
+          <Link
+            href="/dashboard/settings"
+            className={`sidebar-link ${pathname === '/dashboard/settings' ? 'active' : ''}`}
+          >
+            <Settings className="w-4 h-4" /> Settings
+          </Link>
+          <button
+            type="button"
+            onClick={handleLogout}
+            className="sidebar-link w-full text-danger hover:bg-danger/10 hover:text-danger"
+          >
+            <LogOut className="w-4 h-4" /> Log out
+          </button>
         </div>
       </aside>
 
-      {/* Mobile sidebar overlay */}
-      {sidebarOpen && (
-        <div className="fixed inset-0 z-50 lg:hidden">
-          <div className="absolute inset-0 bg-black/60" onClick={() => setSidebarOpen(false)} />
-          <motion.div
-            className="absolute left-0 top-0 bottom-0 w-64 glass border-r border-gray-800 p-4"
-            initial={{ x: -256 }}
-            animate={{ x: 0 }}
-            exit={{ x: -256 }}
-            transition={{ duration: 0.2 }}
-          >
-            <div className="flex items-center justify-between mb-6">
-              <div className="flex items-center gap-2">
-                <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 to-orange-500 flex items-center justify-center">
-                  <Zap className="w-4 h-4 text-white" />
+      <AnimatePresence>
+        {sidebarOpen && (
+          <div className="fixed inset-0 z-50 lg:hidden" role="dialog" aria-modal="true" aria-label="Navigation drawer">
+            <motion.div
+              className="absolute inset-0 bg-black/70"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              onClick={() => setSidebarOpen(false)}
+            />
+            <motion.div
+              className="absolute left-0 top-0 bottom-0 w-64 bg-surface-950 border-r border-white/10 p-4 flex flex-col"
+              initial={{ x: -260 }}
+              animate={{ x: 0 }}
+              exit={{ x: -260 }}
+              transition={{ duration: 0.22 }}
+            >
+              <div className="flex items-center justify-between mb-6 px-1">
+                <div className="flex items-center gap-2">
+                  <div className="w-8 h-8 rounded-lg bg-brand-500 flex items-center justify-center">
+                    <Zap className="w-4 h-4 text-white" />
+                  </div>
+                  <span className="text-base font-bold text-surface-50">
+                    Vortex<span className="text-brand-400">AI</span>
+                  </span>
                 </div>
-                <span className="text-lg font-bold gradient-text">Vortex AI</span>
-              </div>
-              <button onClick={() => setSidebarOpen(false)} className="text-gray-400">
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-            <nav className="space-y-1">
-              {navItems.map((item) => (
-                <Link
-                  key={item.href}
-                  href={item.href}
+                <button
+                  type="button"
                   onClick={() => setSidebarOpen(false)}
-                  className={`sidebar-link ${pathname === item.href ? 'active' : ''}`}
+                  className="p-1.5 rounded-lg text-surface-300 hover:text-white hover:bg-white/5"
+                  aria-label="Close sidebar"
                 >
-                  <item.icon className="w-5 h-5" />
-                  {item.label}
-                </Link>
-              ))}
-            </nav>
-            <div className="border-t border-gray-800 pt-4 mt-4 space-y-1">
-              <button onClick={handleLogout} className="sidebar-link w-full text-red-400">
-                <LogOut className="w-5 h-5" /> Logout
-              </button>
-            </div>
-          </motion.div>
-        </div>
-      )}
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
 
-      {/* Main content */}
-      <div className="flex-1 lg:ml-64">
-        {/* Top bar */}
-        <header className="sticky top-0 z-30 glass border-b border-gray-800">
-          <div className="flex items-center justify-between h-16 px-4 sm:px-6">
-            <div className="flex items-center gap-3">
+              {renderNavLinks(true)}
+
+              <div className="border-t border-white/10 pt-3 mt-4 space-y-1">
+                <Link
+                  href="/dashboard/settings"
+                  onClick={() => setSidebarOpen(false)}
+                  className={`sidebar-link ${pathname === '/dashboard/settings' ? 'active' : ''}`}
+                >
+                  <Settings className="w-4 h-4" /> Settings
+                </Link>
+                <button
+                  type="button"
+                  onClick={handleLogout}
+                  className="sidebar-link w-full text-danger hover:bg-danger/10"
+                >
+                  <LogOut className="w-4 h-4" /> Log out
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <div className="flex-1 lg:ml-64 min-w-0 flex flex-col">
+        <header className="sticky top-0 z-30 glass">
+          <div className="flex items-center justify-between h-16 px-4 sm:px-6 lg:px-8">
+            <div className="flex items-center gap-3 min-w-0">
               <button
+                type="button"
                 onClick={() => setSidebarOpen(true)}
-                className="lg:hidden text-gray-400 hover:text-white"
+                className="lg:hidden p-2 rounded-lg text-surface-300 hover:text-white hover:bg-white/5"
+                aria-label="Open navigation"
               >
                 <Menu className="w-5 h-5" />
               </button>
-              <h1 className="text-white font-semibold text-sm sm:text-base">
-                Welcome back, <span className="gradient-text">{userName}</span>
+              <div className="truncate flex items-center gap-2">
+                <span className="text-sm sm:text-base font-semibold text-surface-50 truncate">
+                  Welcome back, <span className="gradient-text">{userName}</span>
+                </span>
                 {isPro && (
-                  <span className="ml-2 inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-gradient-to-r from-amber-500 to-rose-500 text-[10px] font-bold text-white">
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-brand-500 text-[10px] font-bold text-white shrink-0">
                     <Star className="w-2.5 h-2.5" /> PRO
                   </span>
                 )}
-              </h1>
+              </div>
             </div>
 
-            <div className="flex items-center gap-3">
-              {/* XP badge */}
+            <div className="flex items-center gap-2.5 shrink-0">
               <Link
                 href="/dashboard/xp"
-                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/20 hover:bg-amber-500/20 transition-colors"
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-amber-500/10 border border-amber-500/25 hover:bg-amber-500/20 transition-colors"
+                aria-label={`Level ${level}, ${xp} XP`}
               >
                 <Zap className="w-3.5 h-3.5 text-amber-400" />
-                <span className="text-amber-400 font-bold text-xs">Lv.{level}</span>
+                <span className="text-amber-300 font-bold text-xs tabular-nums">Lv.{level}</span>
               </Link>
 
-              {/* Streak badge */}
-              <div className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-orange-500/10 border border-orange-500/20">
-                <Flame className="w-4 h-4 text-orange-400 animate-flame" />
-                <span className="text-orange-400 font-bold text-sm">{streak}</span>
+              <div
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-brand-500/12 border border-brand-500/25"
+                title="Current active streak"
+              >
+                <Flame className="w-3.5 h-3.5 text-brand-400 animate-flame" />
+                <span className="text-brand-300 font-bold text-xs tabular-nums">{streak}d</span>
               </div>
             </div>
           </div>
         </header>
 
-        {/* Toast notifications */}
-        {milestone && (
-          <motion.div
-            className="fixed top-20 right-4 z-50 card !p-4 !border-orange-500/30"
-            initial={{ opacity: 0, x: 100 }}
-            animate={{ opacity: 1, x: 0 }}
-            exit={{ opacity: 0, x: 100 }}
-          >
-            <p className="text-white font-semibold text-sm">{milestone}</p>
-          </motion.div>
-        )}
+        <div className="fixed top-20 right-4 z-50 space-y-2 pointer-events-none" aria-live="polite">
+          <AnimatePresence>
+            {toasts.map((toast) => (
+              <motion.div
+                key={toast.id}
+                initial={{ opacity: 0, x: 40 }}
+                animate={{ opacity: 1, x: 0 }}
+                exit={{ opacity: 0, x: 40 }}
+                className={`pointer-events-auto rounded-xl px-4 py-3 border shadow-xl backdrop-blur-md text-xs font-semibold ${
+                  toast.tone === 'amber'
+                    ? 'bg-surface-900/95 border-amber-500/35 text-amber-300'
+                    : toast.tone === 'teal'
+                      ? 'bg-surface-900/95 border-teal-400/35 text-teal-300'
+                      : 'bg-surface-900/95 border-brand-500/35 text-brand-300'
+                }`}
+              >
+                {toast.text}
+              </motion.div>
+            ))}
+          </AnimatePresence>
+        </div>
 
-        {xpToast && (
-          <motion.div
-            className="fixed top-20 right-4 z-50 card !p-3 !border-amber-500/30 !bg-amber-500/5"
-            initial={{ opacity: 0, y: -20, x: 100 }}
-            animate={{ opacity: 1, y: 0, x: 0 }}
-            exit={{ opacity: 0, x: 100 }}
-          >
-            <p className="text-amber-400 font-bold text-sm flex items-center gap-2">
-              <Zap className="w-4 h-4" /> {xpToast}
-            </p>
-          </motion.div>
-        )}
-
-        {badgeToast && (
-          <motion.div
-            className="fixed top-32 right-4 z-50 card !p-4 !border-rose-500/30 !bg-rose-500/5"
-            initial={{ opacity: 0, scale: 0.8, x: 100 }}
-            animate={{ opacity: 1, scale: 1, x: 0 }}
-            exit={{ opacity: 0, x: 100 }}
-          >
-            <p className="text-rose-400 font-bold text-sm">{badgeToast}</p>
-          </motion.div>
-        )}
-
-        {/* Page content */}
-        <main className="p-4 sm:p-6 lg:p-8">
-          {children}
-        </main>
+        <main className="flex-1 p-4 sm:p-6 lg:p-8">{children}</main>
       </div>
     </div>
   );
